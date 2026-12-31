@@ -275,7 +275,7 @@ async function post(url: string, body: object): Promise<Refusal | null> {
 export async function send(
   url: string,
   body: object,
-  method: "POST" | "PUT" | "DELETE" = "POST",
+  method: "POST" | "PUT" | "PATCH" | "DELETE" = "POST",
   timeoutMs?: number,
 ): Promise<Response | Refusal> {
   let response: Response;

@@ -387,7 +387,7 @@ describe("how you sign in", () => {
     type("New password", "a few words in a row");
     press("Change password");
     press("‹ Back");
-    press("‹ Your sign-in");
+    press("‹ Your sign-in and agent keys");
     await waitFor(() =>
       expect(server.page.password?.changed_at).toBe("2026-12-30T10:00:00Z"),
     );

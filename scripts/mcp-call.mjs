@@ -18,14 +18,14 @@
 //   as often as it needs, reading one answer before it makes the next call.
 //
 // The address is built from `DEV_HOST` alone, so this cannot reach a deployed
-// instance. The bearer token is read from the environment or `.env` and is
-// cut from everything printed.
+// instance. The agent key is the test person's (`devAgentKey` in
+// `dev-person.mjs`), made when they have none, and is cut from everything
+// printed.
 
 import {
   BACKEND_PORT,
+  DEV_DIR,
   DEV_HOST,
-  MCP_TOKEN_SETTING,
-  devSetting,
   notAnswering,
   portFrom,
   runScrubbed,
@@ -33,6 +33,7 @@ import {
   standardInput,
   takeOption,
 } from "./dev-common.mjs";
+import { devAgentKey } from "./dev-person.mjs";
 import { ToolError } from "./proto-common.mjs";
 
 // The newest version that still opens with `initialize`
@@ -88,10 +89,11 @@ export function payloadOf(result) {
 // throws a `ToolError` carrying the server's message when the tool fails.
 export async function openSession({
   port = BACKEND_PORT,
-  token = devSetting(MCP_TOKEN_SETTING),
+  key,
 } = {}) {
+  const secret = key ?? (await devAgentKey({ backendPort: port }));
   const url = `http://${DEV_HOST}:${port}/mcp`;
-  const clean = (text) => scrubbed(text, [token]);
+  const clean = (text) => scrubbed(text, [secret]);
   let sessionId;
   let protocolVersion;
   let nextId = 1;
@@ -105,7 +107,7 @@ export async function openSession({
           "Content-Type": "application/json",
           Accept: "application/json, text/event-stream",
           Origin: `http://${DEV_HOST}`,
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(secret ? { Authorization: `Bearer ${secret}` } : {}),
           ...(sessionId ? { "Mcp-Session-Id": sessionId } : {}),
           ...(protocolVersion
             ? { "MCP-Protocol-Version": protocolVersion }
@@ -200,7 +202,7 @@ export async function openSession({
           headers: {
             Origin: `http://${DEV_HOST}`,
             "Mcp-Session-Id": sessionId,
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            ...(secret ? { Authorization: `Bearer ${secret}` } : {}),
           },
         });
       } catch {
@@ -249,18 +251,18 @@ export function callsFrom(text) {
 async function main() {
   const args = process.argv.slice(2);
   const port = portFrom(takeOption(args, "--port"), BACKEND_PORT);
+  const devDir = takeOption(args, "--dev-dir") ?? DEV_DIR;
   const [tool, json, ...extra] = args;
   if (!tool || extra.length) {
     throw new ToolError(USAGE);
   }
-  const token = devSetting(MCP_TOKEN_SETTING);
-  const print = (text) => console.log(scrubbed(text, [token]));
-
   const batch = tool === "-";
   const calls = batch
     ? callsFrom(String(await standardInput()))
     : [{ tool, args: argumentsFrom(json) }];
-  const session = await openSession({ port, token });
+  const key = await devAgentKey({ backendPort: port, devDir });
+  const print = (text) => console.log(scrubbed(text, [key]));
+  const session = await openSession({ port, key });
   try {
     for (const call of calls) {
       let payload;
@@ -280,5 +282,6 @@ async function main() {
 }
 
 if (process.argv[1] === import.meta.filename) {
-  await runScrubbed(main, () => [devSetting(MCP_TOKEN_SETTING)]);
+  // What a session throws is clean already.
+  await runScrubbed(main, () => []);
 }

@@ -42,7 +42,7 @@ The report is a fixed list. Every value is a word from a short list, a yes or no
 | `notes` | `0`, `1-99`, `100-999`, `1k-9k`, `10k+` | How many notes those Vaults hold in total. |
 | `git_sync` | `none`, `pull_only`, `two_way`, `mixed` | How the Vaults that sync with a Git remote do it. `none` means no Vault has a remote. `mixed` means they do not all use the same mode. |
 | `mcp_enabled` | yes or no | Whether agents may connect. |
-| `mcp_writes` | yes or no | Whether agents may change notes. |
+| `mcp_writes` | yes or no | Whether **Let assistants change notes** is on, as it is in a fresh install. It does not say what the agent keys may do. |
 | `mcp_active_7d` | yes or no | Whether an agent called Hatchdoor in the last seven days. |
 | `web_active_7d` | yes or no | Whether anyone used the web app in the last seven days. |
 | `agent_claude_code` | yes or no | Whether Claude Code connected in the last 30 days. |

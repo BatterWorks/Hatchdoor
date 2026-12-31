@@ -4,7 +4,7 @@
 //! them:
 //!
 //! 1. **Tool quota** — at most [`TOOL_CALLS_PER_MINUTE`] tool calls per minute
-//!    per bearer token. Protocol handling (`initialize`, `ping`,
+//!    per agent key. Protocol handling (`initialize`, `ping`,
 //!    notifications), discovery (`server/discover`), list handling
 //!    (`tools/list`), and `subscriptions/listen` streams stay outside the
 //!    quota: a client that is only reading metadata can never lock itself out.
@@ -32,15 +32,13 @@ use std::time::Duration;
 
 use tokio::sync::Semaphore;
 
-use super::subscriptions::McpBearerToken;
-
-/// Tool calls one bearer token may make per rolling minute.
+/// Tool calls one agent key may make per rolling minute.
 pub(crate) const TOOL_CALLS_PER_MINUTE: usize = 120;
 
 /// The quota window, matching "per minute".
 pub(crate) const QUOTA_WINDOW: Duration = Duration::from_secs(60);
 
-/// Tool calls executing concurrently, process-wide, across all tokens.
+/// Tool calls executing concurrently, process-wide, across all keys.
 pub(crate) const MAX_CONCURRENT_ORDINARY_CALLS: usize = 8;
 
 /// Expensive `search_notes` calls executing concurrently, process-wide. Held in
@@ -64,18 +62,21 @@ pub(crate) const BATCH_MAX_READ_ITEMS: usize = 50;
 /// expensive per item than a read.
 pub(crate) const BATCH_MAX_WRITE_ITEMS: usize = 20;
 
-/// Legacy `initialize` handshakes one bearer token may open per rolling
+/// Legacy `initialize` handshakes one agent key may open per rolling
 /// minute (#632). Each opens a session that holds memory until it closes, so
 /// `initialize` has its own budget beside the tool quota.
 pub(crate) const INITIALIZES_PER_MINUTE: usize = 60;
 
-/// Live legacy sessions one bearer token may hold at once (#632).
-pub(crate) const MAX_SESSIONS_PER_TOKEN: usize = 32;
+/// Live legacy sessions one agent key may hold at once (#632).
+pub(crate) const MAX_SESSIONS_PER_KEY: usize = 32;
 
-/// Live legacy sessions the instance holds at once, across tokens (#632).
-/// Today the instance has one MCP token, so the per-token cap binds first;
-/// this keeps the total bounded should a second token ever exist.
+/// Live legacy sessions the instance holds at once, across keys (#632), but
+/// for the few each key may always open.
 pub(crate) const MAX_SESSIONS: usize = 64;
+
+/// Live legacy sessions a key may open although [`MAX_SESSIONS`] is reached, so
+/// that the keys of others never keep an agent out (#1042).
+pub(crate) const SESSIONS_LEFT_TO_EACH_KEY: usize = 4;
 
 /// How long a legacy session may go without a second request before it is
 /// closed to make room (#632). A real client sends
@@ -130,7 +131,7 @@ pub struct ToolCallCharge {
 /// Every tool call costs one quota unit and its [`classify`] class, except
 /// `batch`, which is charged for the searches inside it (#327). Before this, a
 /// batch of 50 `search_notes` items cost one unit and never touched the
-/// expensive-search pool, so one token could run 50x the per-minute search
+/// expensive-search pool, so one key could run 50x the per-minute search
 /// quota and up to [`MAX_CONCURRENT_ORDINARY_CALLS`] concurrent searches:
 ///
 /// - **Concurrency.** A batch runs its items one after another, so it never
@@ -186,7 +187,7 @@ pub(crate) fn retry_after_seconds(retry_in: Duration) -> u64 {
     retry_in.as_secs().max(1)
 }
 
-/// Shared state behind one `/mcp` transport instance: the per-token rolling
+/// Shared state behind one `/mcp` transport instance: the per-key rolling
 /// window plus the two process-wide concurrency pools. Cheap to construct per
 /// test; exactly one instance per transport in production.
 pub struct RateLimiter {
@@ -218,30 +219,26 @@ impl RateLimiter {
         }
     }
 
-    /// Record one tool call against the token's rolling-minute window, or
+    /// Record one tool call against the key's rolling-minute window, or
     /// report how long until the oldest recorded call leaves the window.
-    pub fn check_quota(
-        &self,
-        token: &McpBearerToken,
-        now: std::time::Instant,
-    ) -> Result<(), Duration> {
-        self.check_quota_units(token, now, 1)
+    pub fn check_quota(&self, key_id: &Arc<str>, now: std::time::Instant) -> Result<(), Duration> {
+        self.check_quota_units(key_id, now, 1)
     }
 
-    /// Record `units` tool calls at once against the token's window, all or
+    /// Record `units` tool calls at once against the key's window, all or
     /// nothing, or report how long until enough recorded calls leave the
     /// window for all of them to fit. `units` must not exceed
     /// [`TOOL_CALLS_PER_MINUTE`], or no wait would ever be long enough; see
     /// [`charge`], which caps it.
     pub fn check_quota_units(
         &self,
-        token: &McpBearerToken,
+        key_id: &Arc<str>,
         now: std::time::Instant,
         units: usize,
     ) -> Result<(), Duration> {
         let units = units.clamp(1, TOOL_CALLS_PER_MINUTE);
         let mut windows = self.quota.lock().expect("quota windows");
-        let window = windows.entry(token.0.clone()).or_default();
+        let window = windows.entry(key_id.clone()).or_default();
         while let Some(&oldest) = window.front() {
             if now.duration_since(oldest) < QUOTA_WINDOW {
                 break;
@@ -283,23 +280,20 @@ impl RateLimiter {
     }
 
     /// Admit one ordinary tool call's worth of work arriving outside `/mcp`
-    /// on `token`'s budget: an MCP-admitted asset read, or a transfer-link
+    /// on this key's budget: an MCP-admitted asset read, or a transfer-link
     /// download. The order is the transport's own: concurrency first, so a
     /// busy refusal does not also spend quota. Hold the guard until the
     /// response is built.
-    pub async fn admit_tool_call(
-        &self,
-        token: &McpBearerToken,
-    ) -> Result<ConcurrencyGuard, Duration> {
+    pub async fn admit_tool_call(&self, key_id: &Arc<str>) -> Result<ConcurrencyGuard, Duration> {
         let guard = self.try_acquire(RequestClass::ToolCall).await?;
-        self.check_quota(token, std::time::Instant::now())?;
+        self.check_quota(key_id, std::time::Instant::now())?;
         Ok(guard)
     }
 }
 
 /// The legacy sessions this transport opened, by session ID (#632). rmcp
 /// keeps the sessions themselves and has no cap; this table attributes each to
-/// the token that opened it so the caps above can hold. It is pruned against
+/// the key that opened it so the caps above can hold. It is pruned against
 /// rmcp's own list of live sessions, so a session rmcp closed (by `DELETE`,
 /// idle timeout or shutdown) stops counting without any notice from rmcp.
 #[derive(Default)]
@@ -317,7 +311,7 @@ struct SessionTable {
 }
 
 struct TrackedSession {
-    token: Arc<str>,
+    key_id: Arc<str>,
     opened: std::time::Instant,
     /// Set once a request after `initialize` names the session.
     confirmed: bool,
@@ -327,16 +321,16 @@ struct TrackedSession {
 /// recorded or the handshake fails. Dropping it gives the place back.
 pub struct SessionReservation {
     registry: Arc<SessionRegistry>,
-    token: Arc<str>,
+    key_id: Arc<str>,
 }
 
 impl Drop for SessionReservation {
     fn drop(&mut self) {
         let mut table = self.registry.table.lock().expect("session table");
-        if let Some(pending) = table.pending.get_mut(&self.token) {
+        if let Some(pending) = table.pending.get_mut(&self.key_id) {
             *pending = pending.saturating_sub(1);
             if *pending == 0 {
-                table.pending.remove(&self.token);
+                table.pending.remove(&self.key_id);
             }
         }
     }
@@ -349,7 +343,7 @@ impl SessionReservation {
         table.sessions.insert(
             session_id.to_string(),
             TrackedSession {
-                token: self.token.clone(),
+                key_id: self.key_id.clone(),
                 opened: now,
                 confirmed: false,
             },
@@ -360,69 +354,87 @@ impl SessionReservation {
 impl SessionRegistry {
     /// Forget every session `is_live` says rmcp no longer holds, and hand back
     /// the IDs of sessions that never sent a second request within
-    /// [`UNCONFIRMED_SESSION_GRACE`], already forgotten here, for the caller
-    /// to close in rmcp.
-    pub fn prune(&self, is_live: impl Fn(&str) -> bool, now: std::time::Instant) -> Vec<String> {
+    /// [`UNCONFIRMED_SESSION_GRACE`], and of those whose key `key_works` says
+    /// ended, already forgotten here, for the caller to close in rmcp.
+    pub fn prune(
+        &self,
+        is_live: impl Fn(&str) -> bool,
+        key_works: impl Fn(&str) -> bool,
+        now: std::time::Instant,
+    ) -> Vec<String> {
         let mut table = self.table.lock().expect("session table");
         table.sessions.retain(|id, _| is_live(id));
-        let silent: Vec<String> = table
+        let dead: Vec<String> = table
             .sessions
             .iter()
             .filter(|(_, session)| {
-                !session.confirmed
-                    && now.duration_since(session.opened) >= UNCONFIRMED_SESSION_GRACE
+                let silent = !session.confirmed
+                    && now.duration_since(session.opened) >= UNCONFIRMED_SESSION_GRACE;
+                silent || !key_works(&session.key_id)
             })
             .map(|(id, _)| id.clone())
             .collect();
-        for id in &silent {
+        for id in &dead {
             table.sessions.remove(id);
         }
-        silent
+        dead
     }
 
-    /// Admit one legacy `initialize` on `token`, or say how long to wait:
-    /// it must fit the token's handshake budget and both session caps. Call
+    /// Admit one legacy `initialize` of this key, or say how long to wait:
+    /// when `capped`, it must fit the key's handshake budget and both session
+    /// caps. The session is recorded either way, as this key's. Call
     /// [`Self::prune`] first so closed sessions do not count.
     pub fn admit(
         self: &Arc<Self>,
-        token: &McpBearerToken,
+        key_id: &Arc<str>,
+        capped: bool,
         now: std::time::Instant,
     ) -> Result<SessionReservation, Duration> {
         let mut table = self.table.lock().expect("session table");
-        let held_by_token = table
+        let held_by_key = table
             .sessions
             .values()
-            .filter(|session| session.token == token.0)
+            .filter(|session| session.key_id == *key_id)
             .count()
-            + table.pending.get(&token.0).copied().unwrap_or(0);
+            + table.pending.get(key_id).copied().unwrap_or(0);
         let held = table.sessions.len() + table.pending.values().sum::<usize>();
-        if held_by_token >= MAX_SESSIONS_PER_TOKEN || held >= MAX_SESSIONS {
+        let most = if held >= MAX_SESSIONS {
+            SESSIONS_LEFT_TO_EACH_KEY
+        } else {
+            MAX_SESSIONS_PER_KEY
+        };
+        if capped && held_by_key >= most {
             return Err(SESSION_RETRY_AFTER);
         }
-        let window = table.initializes.entry(token.0.clone()).or_default();
+        let window = table.initializes.entry(key_id.clone()).or_default();
         while let Some(&oldest) = window.front() {
             if now.duration_since(oldest) < QUOTA_WINDOW {
                 break;
             }
             window.pop_front();
         }
-        if window.len() >= INITIALIZES_PER_MINUTE {
+        if capped && window.len() >= INITIALIZES_PER_MINUTE {
             let oldest = window[0];
             return Err(QUOTA_WINDOW.saturating_sub(now.duration_since(oldest)));
         }
         window.push_back(now);
-        *table.pending.entry(token.0.clone()).or_default() += 1;
+        *table.pending.entry(key_id.clone()).or_default() += 1;
         Ok(SessionReservation {
             registry: Arc::clone(self),
-            token: token.0.clone(),
+            key_id: key_id.clone(),
         })
     }
 
-    /// Note that a request after `initialize` named `session_id`.
-    pub fn confirm(&self, session_id: &str) {
+    /// Note that a request after `initialize` named `session_id`. `false` when
+    /// no session of this key has that ID.
+    pub fn confirm(&self, session_id: &str, key_id: &Arc<str>) -> bool {
         let mut table = self.table.lock().expect("session table");
-        if let Some(session) = table.sessions.get_mut(session_id) {
-            session.confirmed = true;
+        match table.sessions.get_mut(session_id) {
+            Some(session) if session.key_id == *key_id => {
+                session.confirmed = true;
+                true
+            }
+            _ => false,
         }
     }
 }
@@ -431,8 +443,8 @@ impl SessionRegistry {
 mod tests {
     use super::*;
 
-    fn token(value: &str) -> McpBearerToken {
-        McpBearerToken(Arc::from(value))
+    fn key(value: &str) -> Arc<str> {
+        Arc::from(value)
     }
 
     #[test]
@@ -466,7 +478,7 @@ mod tests {
     #[test]
     fn quota_admits_the_limit_and_rejects_the_next_call_with_retry_after() {
         let limiter = RateLimiter::new();
-        let t = token("tok");
+        let t = key("tok");
         let start = std::time::Instant::now();
         for i in 0..TOOL_CALLS_PER_MINUTE {
             assert!(
@@ -487,10 +499,10 @@ mod tests {
     }
 
     #[test]
-    fn quota_windows_are_per_token_and_expire_after_a_minute() {
+    fn quota_windows_are_per_key_and_expire_after_a_minute() {
         let limiter = RateLimiter::new();
-        let a = token("a");
-        let b = token("b");
+        let a = key("a");
+        let b = key("b");
         let start = std::time::Instant::now();
         for i in 0..TOOL_CALLS_PER_MINUTE {
             limiter
@@ -506,7 +518,7 @@ mod tests {
             limiter
                 .check_quota(&b, start + Duration::from_secs(1))
                 .is_ok(),
-            "another token has its own budget"
+            "another key has its own budget"
         );
         assert!(
             limiter
@@ -628,7 +640,7 @@ mod tests {
     #[test]
     fn a_multi_unit_charge_is_all_or_nothing_and_waits_for_enough_room() {
         let limiter = RateLimiter::new();
-        let t = token("tok");
+        let t = key("tok");
         let start = std::time::Instant::now();
         for i in 0..(TOOL_CALLS_PER_MINUTE - 3) {
             limiter
@@ -651,62 +663,70 @@ mod tests {
 
     fn open_sessions(
         registry: &Arc<SessionRegistry>,
-        t: &McpBearerToken,
+        t: &Arc<str>,
         prefix: &str,
         count: usize,
         now: std::time::Instant,
     ) {
         for i in 0..count {
             registry
-                .admit(t, now)
+                .admit(t, true, now)
                 .expect("within the caps")
                 .opened(&format!("{prefix}{i}"), now);
         }
     }
 
     #[test]
-    fn sessions_past_the_per_token_cap_are_refused_until_one_closes() {
+    fn sessions_past_the_per_key_cap_are_refused_until_one_closes() {
         let registry = Arc::new(SessionRegistry::default());
-        let t = token("tok");
+        let t = key("tok");
         let start = std::time::Instant::now();
-        open_sessions(&registry, &t, "s", MAX_SESSIONS_PER_TOKEN, start);
-        for i in 0..MAX_SESSIONS_PER_TOKEN {
-            registry.confirm(&format!("s{i}"));
+        open_sessions(&registry, &t, "s", MAX_SESSIONS_PER_KEY, start);
+        for i in 0..MAX_SESSIONS_PER_KEY {
+            registry.confirm(&format!("s{i}"), &t);
         }
         let later = start + QUOTA_WINDOW;
         assert_eq!(
-            registry.admit(&t, later).err(),
+            registry.admit(&t, true, later).err(),
             Some(SESSION_RETRY_AFTER),
             "the cap holds"
         );
         assert!(
-            registry.admit(&token("other"), later).is_ok(),
-            "another token has its own cap"
+            registry.admit(&key("other"), true, later).is_ok(),
+            "another key has its own cap"
         );
         // rmcp closed one (a DELETE, or its idle timeout): it stops counting.
-        let closed = registry.prune(|id| id != "s0", later);
+        let closed = registry.prune(|id| id != "s0", |_| true, later);
         assert!(
             closed.is_empty(),
             "confirmed sessions are never closed here"
         );
-        assert!(registry.admit(&t, later).is_ok());
+        assert!(registry.admit(&t, true, later).is_ok());
     }
 
     #[test]
-    fn the_instance_wide_cap_holds_across_tokens() {
+    fn past_the_instance_wide_cap_each_key_still_opens_a_few() {
         let registry = Arc::new(SessionRegistry::default());
         let start = std::time::Instant::now();
-        for n in 0..(MAX_SESSIONS / MAX_SESSIONS_PER_TOKEN) {
+        for n in 0..(MAX_SESSIONS / MAX_SESSIONS_PER_KEY) {
             open_sessions(
                 &registry,
-                &token(&format!("t{n}")),
+                &key(&format!("t{n}")),
                 &format!("t{n}-"),
-                MAX_SESSIONS_PER_TOKEN,
+                MAX_SESSIONS_PER_KEY,
                 start,
             );
         }
+        let fresh = key("fresh");
+        open_sessions(
+            &registry,
+            &fresh,
+            "fresh-",
+            SESSIONS_LEFT_TO_EACH_KEY,
+            start,
+        );
         assert_eq!(
-            registry.admit(&token("fresh"), start).err(),
+            registry.admit(&fresh, true, start).err(),
             Some(SESSION_RETRY_AFTER)
         );
     }
@@ -714,24 +734,24 @@ mod tests {
     #[test]
     fn a_session_that_never_sends_a_second_request_is_closed_after_the_grace() {
         let registry = Arc::new(SessionRegistry::default());
-        let t = token("tok");
+        let t = key("tok");
         let start = std::time::Instant::now();
         open_sessions(&registry, &t, "s", 2, start);
-        registry.confirm("s1");
+        registry.confirm("s1", &t);
         assert!(
             registry
-                .prune(|_| true, start + Duration::from_secs(1))
+                .prune(|_| true, |_| true, start + Duration::from_secs(1))
                 .is_empty(),
             "still inside the grace"
         );
         assert_eq!(
-            registry.prune(|_| true, start + UNCONFIRMED_SESSION_GRACE),
+            registry.prune(|_| true, |_| true, start + UNCONFIRMED_SESSION_GRACE),
             vec!["s0".to_string()],
             "only the silent one is handed back to close"
         );
         assert!(
             registry
-                .prune(|_| true, start + UNCONFIRMED_SESSION_GRACE)
+                .prune(|_| true, |_| true, start + UNCONFIRMED_SESSION_GRACE)
                 .is_empty(),
             "and it is forgotten here"
         );
@@ -740,24 +760,24 @@ mod tests {
     #[test]
     fn initialize_has_its_own_per_minute_budget() {
         let registry = Arc::new(SessionRegistry::default());
-        let t = token("tok");
+        let t = key("tok");
         let start = std::time::Instant::now();
         for i in 0..INITIALIZES_PER_MINUTE {
             // Each handshake fails, so no session is held and only the
             // handshake budget can refuse.
             drop(
                 registry
-                    .admit(&t, start + Duration::from_millis(i as u64))
+                    .admit(&t, true, start + Duration::from_millis(i as u64))
                     .expect("within budget"),
             );
         }
         let wait = registry
-            .admit(&t, start + Duration::from_secs(10))
+            .admit(&t, true, start + Duration::from_secs(10))
             .err()
             .expect("the handshake past the budget is refused");
         assert_eq!(wait, QUOTA_WINDOW - Duration::from_secs(10));
         assert!(
-            registry.admit(&t, start + QUOTA_WINDOW).is_ok(),
+            registry.admit(&t, true, start + QUOTA_WINDOW).is_ok(),
             "the window rolls"
         );
     }
@@ -765,18 +785,18 @@ mod tests {
     #[test]
     fn concurrent_handshakes_cannot_all_pass_the_cap_check() {
         let registry = Arc::new(SessionRegistry::default());
-        let t = token("tok");
+        let t = key("tok");
         let now = std::time::Instant::now();
-        let held: Vec<_> = (0..MAX_SESSIONS_PER_TOKEN)
-            .map(|_| registry.admit(&t, now).expect("within the cap"))
+        let held: Vec<_> = (0..MAX_SESSIONS_PER_KEY)
+            .map(|_| registry.admit(&t, true, now).expect("within the cap"))
             .collect();
         assert!(
-            registry.admit(&t, now).is_err(),
+            registry.admit(&t, true, now).is_err(),
             "in-flight handshakes count"
         );
         drop(held);
         assert!(
-            registry.admit(&t, now).is_ok(),
+            registry.admit(&t, true, now).is_ok(),
             "a failed handshake gives its place back"
         );
     }

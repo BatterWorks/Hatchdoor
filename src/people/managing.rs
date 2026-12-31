@@ -39,6 +39,9 @@ pub struct ListedPerson {
     /// For admins only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signs_in_with: Option<Vec<&'static str>>,
+    /// Their agent keys, for admins only and never with a secret.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_keys: Option<Vec<ListedKey>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -80,6 +83,7 @@ impl PeopleAccess {
             }),
             reset_link: reader.admin.then(|| reset_link_of(person)).flatten(),
             signs_in_with: reader.admin.then(|| person.signs_in_with()),
+            agent_keys: (reader.admin).then(|| records.listed_keys_of(&person.id, now)),
         };
         Ok(PeopleList {
             people: records
@@ -214,10 +218,10 @@ impl PeopleAccess {
         .await
     }
 
-    /// Remove someone: their sign-ins and their way in end here and now. Their
-    /// names stay on file, so that nobody else gets them. They leave every group,
-    /// and what was shared with them ends. Someone who never
-    /// joined leaves nothing behind, and their name is free again.
+    /// Remove someone: their sign-ins, their agent keys and their way in end
+    /// here and now. Their names stay on file, so that nobody else gets them.
+    /// They leave every group, and what was shared with them ends. Someone who
+    /// never joined leaves nothing behind, and their name is free again.
     ///
     /// Removing an admin unmakes one, so it asks for `proof` as
     /// [`Self::set_admin`] does. `vaults` are the ones the instance lists, for
@@ -240,6 +244,10 @@ impl PeopleAccess {
                 records.proved(act.actor, act.now)?;
             }
             let ended = records.take_out_of_every_vault(&id);
+            let keys = records.end_keys_of(&id);
+            let keys: Vec<Entry> = (keys.iter())
+                .map(|key| records.key_entry(act, Action::KeyCancelled, key))
+                .collect();
             let person = person_ref(records.person(&id).ok_or(Refused::NoSuchPerson)?);
             let left = records.take_out_of_every_group(&person, act);
             let person = records.person_mut(&id).ok_or(Refused::NoSuchPerson)?;
@@ -266,7 +274,11 @@ impl PeopleAccess {
             entry.signed_out = records.sign_out(&id, |_| true);
             Ok((
                 (),
-                std::iter::once(entry).chain(left).chain(ended).collect(),
+                std::iter::once(entry)
+                    .chain(left)
+                    .chain(ended)
+                    .chain(keys)
+                    .collect(),
             ))
         })
         .await
@@ -279,7 +291,7 @@ impl PeopleAccess {
     }
 
     /// For a change an admin makes only after proving that it is them.
-    /// The shared token is no person, so it never can.
+    /// An agent never can (ADR-59 decision 7).
     pub async fn prove_admin(
         &self,
         access: &VaultAccess,

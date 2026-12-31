@@ -175,7 +175,8 @@ dev-restart-backend: _require-dev-vaults _prepare-cargo (_stop-tracked "backend"
 dev-note *args:
     @node scripts/dev-note.mjs --backend-port {{backend_port}} --frontend-port {{frontend_port}} --dev-dir "{{dev_root}}" --registry "$HATCHDOOR_VAULT_REGISTRY_PATH" "$@"
 
-# Does the whole handshake and never prints the token. `just mcp-call -`
+# Does the whole handshake, with an agent key it makes for the test person at its
+# first use, and never prints that key. `just mcp-call -`
 # reads one `<tool> <json arguments>` a line and makes them all in one
 # session (scripts/mcp-call.mjs). Talks to 127.0.0.1 only.
 #

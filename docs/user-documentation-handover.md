@@ -63,7 +63,7 @@ The current Vault is only the getting-started foundation. It still needs a broad
 - What “agent-first” means in Hatchdoor
 - Why Markdown is authoritative while the SQLite index is disposable
 - How indexing and hybrid search work at a user-understandable level
-- The security model, including the separate sign-in and MCP password
+- The security model, including the sign-in and the agent keys beside it
 - The difference between local, managed-Git, enabled, disabled, healthy, and degraded Vaults
 
 ## Release and deployment work still required

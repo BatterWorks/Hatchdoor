@@ -31,7 +31,7 @@ local dev build and stops at once, naming `just dev-start`, when the dev server
 does not answer. It:
 
 1. Prints the runner's `--version`.
-2. Starts a proxy on `127.0.0.1:24999` that adds the MCP bearer token (see
+2. Starts a proxy on `127.0.0.1:24999` that adds an agent key (see
    [Authentication](#authentication)).
 3. Restarts the backend write-enabled (`HATCHDOOR_MCP_ENABLED=true`,
    `HATCHDOOR_MCP_WRITE_ENABLED=true`), counts the tools it lists, and runs the
@@ -61,13 +61,14 @@ never overwrites evidence.
 ## Authentication
 
 The conformance harness sends plain MCP requests with **no** `Authorization`
-header, while Hatchdoor requires its bearer token on every request. The proxy
-`just conformance` starts adds the token (`HATCHDOOR_MCP_BEARER_TOKEN`, from
-the environment or `.env`) instead of weakening the server, and cuts it from
-everything it prints or writes.
+header, while Hatchdoor requires an agent key on every request. The proxy
+`just conformance` starts adds the dev helpers' own key, which they make for
+the test person at its first use (`devAgentKey` in `scripts/dev-person.mjs`),
+instead of weakening the server, and cuts it from everything it prints or
+writes.
 
 Missing `Origin` headers are accepted by Hatchdoor (only *present* Origins are
-allowlist-checked, `src/mcp/auth.rs`), so injecting the token is sufficient;
+allowlist-checked, `src/mcp/auth.rs`), so adding the key is enough;
 the suite's own `dns-rebinding-protection` scenario exercises Origin/Host
 validation explicitly and must pass unbaselined.
 

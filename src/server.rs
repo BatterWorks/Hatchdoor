@@ -25,9 +25,8 @@ use tracing::{error, info, warn};
 
 use crate::app_state::AppState;
 use crate::auth::{
-    AssetReaders, SignInOrLiveMcpToken, admit_a_visitor, refuse_changes_from_other_sites,
-    require_admin, require_sign_in, require_sign_in_or_live_mcp_read_token,
-    require_sign_in_or_live_mcp_token,
+    AssetReaders, SignInOrAgentKey, admit_a_visitor, refuse_changes_from_other_sites,
+    require_admin, require_sign_in, require_sign_in_or_agent_key, require_sign_in_or_reading_key,
 };
 use crate::cache::{ModelFiles, SqliteCache};
 use crate::clock::Clock;
@@ -37,17 +36,18 @@ use crate::embed::{
 };
 use crate::handlers::{
     MAX_IN_MEMORY_UPLOAD_BYTES, PEOPLE_BODY_LIMIT, add_group_handler, add_person_handler,
-    bring_vault_back_handler, cancel_reset_link_handler, change_password_handler,
+    bring_vault_back_handler, cancel_key_handler, cancel_own_key_handler,
+    cancel_reset_link_handler, change_own_key_handler, change_password_handler,
     check_invite_handler, check_reset_handler, check_setup_handler, create_folder_handler,
     create_vault_handler, delete_vault_files_handler, demo_analytics_handler,
     demo_read_only_response, disable_vault_handler, disconnect_vault_handler, docs_router,
     download_transfer_handler, edit_vault_handler, enable_vault_handler,
     end_other_sign_ins_handler, end_sign_in_handler, finish_reset_handler, finish_setup_handler,
-    forget_removed_vault_handler, generate_mcp_token_handler, get_settings_handler,
-    give_vault_handler, health_handler, invite_again_handler, join_handler, list_folders_handler,
-    list_people_handler, list_vaults_handler, make_reset_link_handler, offer_authenticator_handler,
-    own_page_handler, patch_settings_handler, prove_for_reset_handler, prove_handler,
-    publish_recovery_branch_handler, put_in_group_handler, refresh_vault_handler,
+    forget_removed_vault_handler, get_settings_handler, give_vault_handler, health_handler,
+    invite_again_handler, join_handler, list_folders_handler, list_people_handler,
+    list_vaults_handler, make_key_handler, make_own_key_handler, make_reset_link_handler,
+    offer_authenticator_handler, own_page_handler, patch_settings_handler, prove_for_reset_handler,
+    prove_handler, publish_recovery_branch_handler, put_in_group_handler, refresh_vault_handler,
     remove_authenticator_handler, remove_group_handler, remove_person_handler,
     removed_vaults_handler, rename_group_handler, rename_person_handler,
     replace_authenticator_handler, retry_vault_handler, session_handler, set_admin_handler,
@@ -269,10 +269,6 @@ pub fn build_router(state: AppState) -> Router {
                 "/api/settings",
                 get(get_settings_handler).patch(patch_settings_handler),
             )
-            .route(
-                "/api/settings/mcp-token/generate",
-                post(generate_mcp_token_handler),
-            )
             .layer(admin_only.clone())
             .layer(web_activity.clone())
             .layer(sign_in.clone())
@@ -322,6 +318,11 @@ pub fn build_router(state: AppState) -> Router {
                 post(end_other_sign_ins_handler),
             )
             .route("/api/v1/me/notices/settle", post(settle_notices_handler))
+            .route("/api/v1/me/agent-keys", post(make_own_key_handler))
+            .route(
+                "/api/v1/me/agent-keys/{key_id}",
+                patch(change_own_key_handler).delete(cancel_own_key_handler),
+            )
             .layer(DefaultBodyLimit::max(PEOPLE_BODY_LIMIT))
             .layer(web_activity.clone())
             .layer(sign_in.clone())
@@ -360,6 +361,14 @@ pub fn build_router(state: AppState) -> Router {
             .route(
                 "/api/v1/people/{person_id}/authenticator/remove",
                 post(remove_authenticator_handler),
+            )
+            .route(
+                "/api/v1/people/{person_id}/agent-keys",
+                post(make_key_handler),
+            )
+            .route(
+                "/api/v1/people/{person_id}/agent-keys/{key_id}",
+                delete(cancel_key_handler),
             )
             .route("/api/v1/groups", post(add_group_handler))
             .route("/api/v1/groups/{group_id}", delete(remove_group_handler))
@@ -589,10 +598,10 @@ pub fn build_router(state: AppState) -> Router {
     // Vault-scoped asset reads sit outside `vaults_v1`'s sign-in-only auth for
     // the same reason the upload route below does, in the opposite direction:
     // `get_attachment`'s default response is a `download_url` pointing here
-    // (#176), and an MCP client holding only the MCP bearer token could not
+    // (#176), and an MCP client holding only its agent key could not
     // fetch it while this route accepted a browser's credential alone.
     // Read-only MCP already exposes the same bytes through
-    // `encoding: "base64"`, so accepting the MCP credential here widens no
+    // `encoding: "base64"`, so accepting the key here widens no
     // capability.
     let vault_assets = Router::new().route(
         "/api/v1/vaults/{vault_id}/assets/{*path}",
@@ -609,13 +618,13 @@ pub fn build_router(state: AppState) -> Router {
                 runtime_config: state.runtime_config.clone(),
                 limiter: mcp_transport.limiter(),
             },
-            require_sign_in_or_live_mcp_read_token,
+            require_sign_in_or_reading_key,
         ))
     };
 
     // Vault-scoped attachment upload sits outside `vaults_v1`'s sign-in-only
     // auth, mirroring the legacy `/api/attachment` route it replaces: an MCP
-    // agent that already holds the MCP bearer token can use it directly. It
+    // agent that already holds its key can use it directly. It
     // accepts a sign-in too, since the web UI's paste-to-upload flow
     // hits the same endpoint. #109: mounted in demo mode too, like the rest of
     // this router, but gated by `reject_demo_mutation` since it is a content
@@ -634,18 +643,18 @@ pub fn build_router(state: AppState) -> Router {
         vault_attachment.layer(visitor)
     } else {
         vault_attachment.layer(axum::middleware::from_fn_with_state(
-            SignInOrLiveMcpToken {
+            SignInOrAgentKey {
                 people: state.people.clone(),
                 runtime_config: state.runtime_config.clone(),
             },
-            require_sign_in_or_live_mcp_token,
+            require_sign_in_or_agent_key,
         ))
     };
 
-    // Transfer links (ADR-27): an agent that holds neither the MCP token nor
+    // Transfer links (ADR-27): an agent that holds neither its key nor
     // the server's address downloads or uploads one file through a link an
     // MCP call minted. Deliberately outside both guards above: the link's own
-    // signature is the credential, and the bearer and sign-in admission
+    // signature is the credential, and the key and sign-in admission
     // those guards perform must not change. The handlers re-read the live
     // configuration per request and share the transport's limiter, so a
     // download spends the same budget an MCP-admitted asset read does.
@@ -1702,10 +1711,6 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
         .map_err(|e| refuse_start(format!("Application settings configuration error: {e}")))?;
 
     let mcp_config = McpConfig::from_snapshot(&startup_snapshot)
-        .and_then(|config| {
-            config.validate()?;
-            Ok(config)
-        })
         .map_err(|e| refuse_start(format!("MCP configuration error: {e}")))?;
 
     // Only the registry's location is read here; nothing is written to it
@@ -2922,8 +2927,8 @@ mod tests {
         ))
     }
 
-    /// `credential` where a request carries it: a sign-in as a cookie, the
-    /// MCP token as a header.
+    /// `credential` where a request carries it: a sign-in as a cookie, an
+    /// agent key as a header.
     fn with_credential(
         request: axum::http::request::Builder,
         credential: &str,
@@ -3043,6 +3048,7 @@ mod tests {
         let sqlite = Arc::new(SqliteCache::in_memory(384).expect("in-memory cache"));
         let (mcp_tools_changed, _) = tokio::sync::broadcast::channel(16);
         let runtime_config = crate::runtime_config::RuntimeConfig::for_tests();
+        let people = PeopleAccess::for_tests();
         if let Some(mcp_bearer_token) = mcp_bearer_token {
             runtime_config
                 .save([
@@ -3051,9 +3057,9 @@ mod tests {
                         "HATCHDOOR_MCP_WRITE_ENABLED".to_string(),
                         mcp_write_enabled.to_string(),
                     ),
-                    ("HATCHDOOR_MCP_BEARER_TOKEN".to_string(), mcp_bearer_token),
                 ])
-                .expect("save MCP token");
+                .expect("turn MCP on");
+            people.test_agent_key(&mcp_bearer_token, crate::people::Level::ReadWrite);
         }
         let (vault_work, _vault_worker) = crate::vault_work::VaultWorkCoordinator::new();
         let managed_git = std::sync::Arc::new(
@@ -3071,7 +3077,7 @@ mod tests {
             runtime_embedder: Arc::new(RuntimeEmbedder::new()),
             model_setup: Arc::new(ModelSetup::new(tmp.path().join("models"))),
             model_setup_started: Arc::new(AtomicBool::new(true)),
-            people: crate::people::PeopleAccess::for_tests(),
+            people,
             demo_mode: false,
             demo_analytics: None,
             runtime_config,
@@ -3238,7 +3244,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn attachment_route_accepts_either_web_or_mcp_token() {
+    async fn attachment_route_accepts_either_web_or_agent_key() {
         let (app, tmp) = app_for_tests_with_mcp_auth(Some("mcp-secret".to_string()));
         let vault_id = create_vault_with_files_as(
             &app,
@@ -3283,7 +3289,7 @@ mod tests {
             .expect("response");
         assert_eq!(signed_in_upload.status(), StatusCode::OK);
 
-        let with_mcp_token = app
+        let with_agent_key = app
             .oneshot(attachment_upload_request(
                 &vault_id,
                 "Attachments/via-mcp-token.png",
@@ -3291,12 +3297,12 @@ mod tests {
             ))
             .await
             .expect("response");
-        assert_eq!(with_mcp_token.status(), StatusCode::OK);
+        assert_eq!(with_agent_key.status(), StatusCode::OK);
     }
 
     #[tokio::test]
-    async fn attachment_route_forbids_read_only_mcp_token_without_creating_file() {
-        // Supersedes the earlier #60 expectation that a read-only MCP token
+    async fn attachment_route_forbids_read_only_agent_key_without_creating_file() {
+        // Supersedes the earlier #60 expectation that a read-only agent key
         // keeps working here: audit finding X-F01 made an MCP disable (or a
         // write-mode disable) an immediate revocation of that credential's
         // upload capability. The gate lives in `auth.rs`.
@@ -3345,36 +3351,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mcp_settings_apply_atomically_and_rotate_attachment_authorization() {
+    async fn agent_settings_count_from_the_next_request_on_the_attachment_route() {
         let (app, tmp, state) = gated_app_for_tests();
         let vault_root = tmp.path().join("mcp-attachments");
         let vault_id =
             create_vault_with_files_as(&app, "Mcp", &vault_root, &[], 0, Some(TEST_COOKIE)).await;
 
-        let invalid = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/settings")
-                    .header("cookie", TEST_COOKIE)
-                    .method("PATCH")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"updates":{"HATCHDOOR_MCP_ENABLED":"true"}}"#,
-                    ))
-                    .expect("request"),
-            )
-            .await
-            .expect("response");
-        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(
-            state
-                .runtime_snapshot()
-                .setting("HATCHDOOR_MCP_ENABLED")
-                .expect("setting")
-                .value,
-            "false"
-        );
+        state.people.test_admin_proves();
+        state
+            .people
+            .test_agent_key("first-token", crate::people::Level::ReadWrite);
 
         let enabled = app
             .clone()
@@ -3385,7 +3371,7 @@ mod tests {
                     .method("PATCH")
                     .header("content-type", "application/json")
                     .body(Body::from(
-                        r#"{"updates":{"HATCHDOOR_MCP_ENABLED":"true","HATCHDOOR_MCP_WRITE_ENABLED":"true","HATCHDOOR_MCP_BEARER_TOKEN":"first-token"}}"#,
+                        r#"{"updates":{"HATCHDOOR_MCP_ENABLED":"true","HATCHDOOR_MCP_WRITE_ENABLED":"true"}}"#,
                     ))
                     .expect("request"),
             )
@@ -3470,7 +3456,7 @@ mod tests {
             .expect("response");
         assert_eq!(read_only.status(), StatusCode::OK);
 
-        // The same live MCP token loses its attachment-write capability on the
+        // The same live agent key loses its attachment-write capability on the
         // first request after write mode is disabled.
         let read_only_attachment = app
             .clone()
@@ -3583,10 +3569,9 @@ mod tests {
             .expect("response");
         assert_eq!(disabled.status(), StatusCode::OK);
 
-        // Disabling MCP revokes its bearer token for the attachment route even
-        // when the configured token remains in the live settings snapshot.
-        // Authentication runs before the one-byte limit set above, so this is
-        // `401`, not `400`.
+        // With agents switched off no key works, on the attachment route
+        // either. Authentication runs before the one-byte limit set above, so
+        // this is `401`, not `400`.
         let disabled_attachment = app
             .clone()
             .oneshot(attachment_upload_request(
@@ -3598,7 +3583,7 @@ mod tests {
             .expect("response");
         assert_eq!(disabled_attachment.status(), StatusCode::UNAUTHORIZED);
 
-        let rotated = app
+        let enabled_again = app
             .clone()
             .oneshot(
                 Request::builder()
@@ -3607,43 +3592,32 @@ mod tests {
                     .method("PATCH")
                     .header("content-type", "application/json")
                     .body(Body::from(
-                        r#"{"updates":{"HATCHDOOR_MCP_ENABLED":"true","HATCHDOOR_MCP_BEARER_TOKEN":"second-token","HATCHDOOR_MAX_ATTACHMENT_BYTES":"10485760"}}"#,
+                        r#"{"updates":{"HATCHDOOR_MCP_ENABLED":"true","HATCHDOOR_MAX_ATTACHMENT_BYTES":"10485760"}}"#,
                     ))
                     .expect("request"),
             )
             .await
             .expect("response");
-        assert_eq!(rotated.status(), StatusCode::OK);
+        assert_eq!(enabled_again.status(), StatusCode::OK);
 
-        let old_token = app
-            .clone()
+        let works_again = app
             .oneshot(attachment_upload_request(
                 &vault_id,
-                "Attachments/old-token.png",
+                "Attachments/again.png",
                 Some("first-token"),
             ))
             .await
             .expect("response");
-        assert_eq!(old_token.status(), StatusCode::UNAUTHORIZED);
-
-        let new_token = app
-            .oneshot(attachment_upload_request(
-                &vault_id,
-                "Attachments/new-token.png",
-                Some("second-token"),
-            ))
-            .await
-            .expect("response");
-        assert_eq!(new_token.status(), StatusCode::OK);
+        assert_eq!(works_again.status(), StatusCode::OK);
     }
 
     /// Dedicated regression for the v2.5.0 security invariant across the
     /// ADR-17 boundary swap (#172): the multipart attachment endpoint accepts
-    /// an MCP bearer token **only** while MCP *and* MCP write mode are both
+    /// an agent key **only** while MCP *and* MCP write mode are both
     /// live-enabled in the current runtime snapshot — and it re-checks the
     /// snapshot on every request, not once at startup.
     #[tokio::test]
-    async fn attachment_route_accepts_the_mcp_token_only_while_mcp_and_writes_are_live() {
+    async fn attachment_route_accepts_the_agent_key_only_while_mcp_and_writes_are_live() {
         let (app, tmp, state) =
             app_for_tests_with_mcp_auth_and_write_mode(Some("mcp-secret".to_string()), true);
         let vault_id = create_vault_with_files_as(
@@ -3670,7 +3644,7 @@ mod tests {
                 .save(updates.iter().map(|(k, v)| (k.to_string(), v.to_string())))
         };
 
-        // MCP fully disabled: the MCP credential matches nothing and is 401.
+        // MCP fully disabled: the agent key matches nothing and is 401.
         save(&[
             ("HATCHDOOR_MCP_ENABLED", "false"),
             ("HATCHDOOR_MCP_WRITE_ENABLED", "false"),
@@ -3715,9 +3689,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn asset_route_accepts_a_read_only_mcp_token_and_a_sign_in() {
+    async fn asset_route_accepts_a_read_only_agent_key_and_a_sign_in() {
         // #176: `get_attachment`'s default response is a download_url pointing
-        // at this route, so the MCP credential must be able to fetch it —
+        // at this route, so the agent key must be able to fetch it:
         // including in read-only mode, since the same bytes are already
         // reachable through that tool's base64 encoding.
         let (app, tmp, _state) =
@@ -3761,16 +3735,16 @@ mod tests {
             "no credential works from an address"
         );
 
-        // The point of the change: write mode is off, and the MCP token still
+        // The point of the change: write mode is off, and the agent key still
         // reads.
-        let with_mcp_token = fetch(Some("mcp-secret"), "").await;
-        assert_eq!(with_mcp_token.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(with_mcp_token.into_body(), usize::MAX)
+        let with_agent_key = fetch(Some("mcp-secret"), "").await;
+        assert_eq!(with_agent_key.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(with_agent_key.into_body(), usize::MAX)
             .await
             .expect("body");
         assert_eq!(bytes.as_ref(), b"not-really-a-png");
 
-        // The MCP token is header-only here, so it never lands in a trace span.
+        // The agent key is header-only here, so it never lands in a trace span.
         assert_eq!(
             fetch(None, "?access_token=mcp-secret").await.status(),
             StatusCode::UNAUTHORIZED
@@ -3778,8 +3752,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn asset_route_holds_the_mcp_token_to_its_own_base64_byte_ceiling() {
-        // The MCP credential's ceiling for attachment bytes is
+    async fn asset_route_holds_the_agent_key_to_its_own_base64_byte_ceiling() {
+        // The agent key's ceiling for attachment bytes is
         // HATCHDOOR_MCP_MAX_BASE64_BYTES, enforced by get_attachment's base64
         // encoding. The download_url that same tool advertises points here, at a
         // route whose own bound is far larger, so without this clamp the URL
@@ -3830,7 +3804,7 @@ mod tests {
         assert_eq!(
             refused.status(),
             StatusCode::PAYLOAD_TOO_LARGE,
-            "an attachment over the MCP ceiling must not be served to the MCP token"
+            "an attachment over the MCP ceiling must not be served to the agent key"
         );
         assert_eq!(json_body(refused).await["code"], "asset_too_large");
 
@@ -3893,7 +3867,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn asset_route_stops_accepting_the_mcp_token_the_moment_mcp_is_disabled() {
+    async fn asset_route_stops_accepting_the_agent_key_the_moment_mcp_is_disabled() {
         let (app, tmp, state) =
             app_for_tests_with_mcp_auth_and_write_mode(Some("mcp-secret".to_string()), false);
         let vault_root = tmp.path().join("assets-revocation");
@@ -4311,9 +4285,7 @@ mod tests {
         std::fs::write(other_root.join("a.png"), b"other").expect("other a");
 
         let link = state.transfer_links.mint_download(
-            &state
-                .transfer_links
-                .key(&state.runtime_config, "mcp-secret"),
+            "key-mcp-secret",
             "http://localhost",
             parsed_vault_id(&vault_id),
             "a.png",
@@ -4351,9 +4323,8 @@ mod tests {
             StatusCode::OK
         );
 
-        // A token change strands it for good, even changed back.
-        save("HATCHDOOR_MCP_BEARER_TOKEN", "rotated-secret");
-        save("HATCHDOOR_MCP_BEARER_TOKEN", "mcp-secret");
+        // It ends with the agent key that asked for it.
+        state.people.test_no_agent_keys();
         let stranded = fetch_link(&app, link.url.clone()).await;
         assert_eq!(stranded.status(), StatusCode::FORBIDDEN);
         assert_eq!(json_body(stranded).await["code"], "transfer_link_invalid");
@@ -4379,9 +4350,7 @@ mod tests {
             state
                 .transfer_links
                 .mint_download(
-                    &state
-                        .transfer_links
-                        .key(&state.runtime_config, "mcp-secret"),
+                    "key-mcp-secret",
                     "http://localhost",
                     parsed_vault_id(&vault_id),
                     path,
@@ -4451,9 +4420,7 @@ mod tests {
             let refused_by_tool = answer["result"]["isError"] == true;
 
             let link = state.transfer_links.mint_download(
-                &state
-                    .transfer_links
-                    .key(&state.runtime_config, "mcp-secret"),
+                "key-mcp-secret",
                 "http://localhost",
                 parsed_vault_id(&vault_id),
                 path,
@@ -4522,9 +4489,7 @@ mod tests {
             state
                 .transfer_links
                 .mint_upload(
-                    &state
-                        .transfer_links
-                        .key(&state.runtime_config, "mcp-secret"),
+                    "key-mcp-secret",
                     "http://localhost",
                     parsed_vault_id(&vault_id),
                     target,
@@ -4702,9 +4667,7 @@ mod tests {
             .expect("small limit");
         let (vault_id, vault_root) = transfer_vault(&app, &tmp, "Limit", 0).await;
         let link = state.transfer_links.mint_upload(
-            &state
-                .transfer_links
-                .key(&state.runtime_config, "mcp-secret"),
+            "key-mcp-secret",
             "http://localhost",
             parsed_vault_id(&vault_id),
             "big.png",
@@ -5115,18 +5078,17 @@ mod tests {
     /// when tests run in parallel.
     #[test]
     fn a_link_signature_never_reaches_the_request_trace() {
-        let state = RuntimeConfig::for_tests();
         let links = crate::transfer_link::TransferLinks::new();
         let vault_id: crate::vault_registry::VaultId = "00000000-0000-4000-8000-000000000001"
             .parse()
             .expect("vault id");
         for url in [
             links
-                .mint_download(&links.key(&state, "t"), "http://h", vault_id, "a.png")
+                .mint_download("key-1", "http://h", vault_id, "a.png")
                 .url,
             links
                 .mint_upload(
-                    &links.key(&state, "t"),
+                    "key-1",
                     "http://h",
                     vault_id,
                     "b.png",
@@ -5144,38 +5106,6 @@ mod tests {
                 "other parameters survive: {traced}"
             );
         }
-    }
-
-    #[tokio::test]
-    async fn an_mcp_token_candidate_is_not_persisted() {
-        let (app, _tmp, state) = gated_app_for_tests();
-
-        let candidate = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/settings/mcp-token/generate")
-                    .method("POST")
-                    .header("cookie", TEST_COOKIE)
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("response");
-        assert_eq!(candidate.status(), StatusCode::OK);
-        assert_eq!(candidate.headers()["cache-control"], "no-store");
-        let candidate = axum::body::to_bytes(candidate.into_body(), usize::MAX)
-            .await
-            .expect("body");
-        let candidate: serde_json::Value = serde_json::from_slice(&candidate).expect("json");
-        assert_eq!(candidate["value"].as_str().map(str::len), Some(43));
-        assert_eq!(
-            state
-                .runtime_snapshot()
-                .setting("HATCHDOOR_MCP_BEARER_TOKEN")
-                .expect("setting")
-                .value,
-            ""
-        );
     }
 
     /// Perform the legacy initialize handshake against the real `/mcp`
@@ -5222,15 +5152,14 @@ mod tests {
                     "true".to_string(),
                 ),
                 (
-                    "HATCHDOOR_MCP_BEARER_TOKEN".to_string(),
-                    "mcp-secret".to_string(),
-                ),
-                (
                     "HATCHDOOR_MCP_MAX_BASE64_BYTES".to_string(),
                     (2 * 1024 * 1024).to_string(),
                 ),
             ])
             .expect("configure write-enabled MCP");
+        state
+            .people
+            .test_agent_key("mcp-secret", crate::people::Level::ReadWrite);
         let app = signed_in(build_router(state));
         let session_id = initialize_mcp_session(&app, "mcp-secret").await;
         let body = format!(
@@ -5267,12 +5196,11 @@ mod tests {
                     "HATCHDOOR_MCP_WRITE_ENABLED".to_string(),
                     "false".to_string(),
                 ),
-                (
-                    "HATCHDOOR_MCP_BEARER_TOKEN".to_string(),
-                    "mcp-secret".to_string(),
-                ),
             ])
             .expect("configure read-only MCP");
+        state
+            .people
+            .test_agent_key("mcp-secret", crate::people::Level::ReadWrite);
         let app = signed_in(build_router(state));
         let body = vec![b' '; crate::mcp::config::MAX_ORDINARY_MCP_REQUEST_BYTES as usize + 1];
         let response = app
@@ -5326,9 +5254,9 @@ mod tests {
     /// no Vault name or path, no setting, no credential.
     #[tokio::test]
     async fn public_manual_routes_answer_without_a_token_and_reveal_nothing_of_the_instance() {
-        let mcp_token = "docs-route-mcp-token";
+        let agent_key = "docs-route-agent-key";
         let (app, tmp, _state) =
-            app_for_tests_with_mcp_auth_and_write_mode(Some(mcp_token.to_string()), true);
+            app_for_tests_with_mcp_auth_and_write_mode(Some(agent_key.to_string()), true);
         let vault_root = tmp.path().join("zanzibar-private-notes");
         create_vault_with_files_as(
             &app,
@@ -5344,7 +5272,7 @@ mod tests {
             "Zanzibar".to_string(),
             vault_root.to_string_lossy().into_owned(),
             tmp.path().to_string_lossy().into_owned(),
-            mcp_token.to_string(),
+            agent_key.to_string(),
             "Qwyzzle".to_string(),
         ];
         for uri in [

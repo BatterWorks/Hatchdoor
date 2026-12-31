@@ -1,8 +1,8 @@
 //! The `/mcp` transport boundary. rmcp owns Streamable HTTP serving and
 //! JSON-RPC framing (ADR-17); this module mounts rmcp's
 //! [`StreamableHttpService`] behind Hatchdoor's per-request security gate so
-//! the ordering enabled check → token configured → Origin allowlist →
-//! constant-time bearer compare → protocol-version header is unchanged, and
+//! the ordering enabled check → Origin allowlist → agent key →
+//! protocol-version header is unchanged, and
 //! write-enabled requests keep their larger live-configured body allowance.
 
 use std::sync::Arc;
@@ -29,7 +29,8 @@ use super::limits::{
     self, ConcurrencyGuard, RateLimiter, SessionRegistry, SessionReservation, ToolCallCharge,
 };
 use super::protocol::jsonrpc_error_response;
-use super::subscriptions::{McpBearerToken, SubscriptionRegistry};
+use super::subscriptions::SubscriptionRegistry;
+use crate::people::PeopleAccess;
 use rmcp::transport::streamable_http_server::session::SessionManager;
 
 /// The process-wide MCP transport: one rmcp service instance whose session
@@ -49,7 +50,7 @@ impl HatchdoorMcpTransport {
         // modern requests are always served statelessly by rmcp itself.
         config.legacy_session_mode = true;
         // Host validation is Hatchdoor's own concern: the operator binds a
-        // configured host behind a bearer token, and DNS-rebinding is blocked
+        // configured host behind agent keys, and DNS-rebinding is blocked
         // by our per-request Origin allowlist. rmcp's default loopback-only
         // Host list would break non-loopback deployments.
         config.allowed_hosts = Vec::new();
@@ -79,6 +80,7 @@ impl HatchdoorMcpTransport {
         let limits = TransportLimits {
             limiter: Arc::new(RateLimiter::new()),
             sessions: Arc::new(SessionRegistry::default()),
+            people: state.people.clone(),
             rmcp_sessions: rmcp_sessions.clone(),
         };
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
@@ -98,13 +100,13 @@ impl HatchdoorMcpTransport {
                     tokio::select! {
                         () = shutdown.wait() => break,
                         () = tokio::time::sleep(limits::SESSION_SWEEP_INTERVAL) => {
-                            sweeper.close_silent_sessions().await;
+                            sweeper.close_dead_sessions().await;
                         }
                     }
                 }
             });
         }
-        // The per-token live-subscription budget (#170) shared by every
+        // The per-key live-subscription budget (#170) shared by every
         // handler instance this service constructs.
         let subscriptions = Arc::new(SubscriptionRegistry::new());
         Self {
@@ -123,8 +125,8 @@ impl HatchdoorMcpTransport {
     }
 
     /// This transport's rate limiter, so the Vault asset route can spend the
-    /// same per-token quota and concurrency budget for a request admitted on the
-    /// MCP bearer token (#176). Sharing the instance is the point: an MCP client
+    /// same per-key quota and concurrency budget for a request admitted on an
+    /// agent key (#176). Sharing the instance is the point: an MCP client
     /// must not get a second, independent budget by fetching attachment bytes
     /// through `get_attachment`'s `download_url` instead of over `/mcp`.
     pub fn limiter(&self) -> Arc<RateLimiter> {
@@ -154,37 +156,43 @@ impl HatchdoorMcpTransport {
 }
 
 /// What the transport middleware limits against, shared by every request:
-/// one rolling quota window per token plus the process-wide concurrency
-/// pools (#171), and the legacy sessions this transport opened, by token,
+/// one rolling quota window per agent key plus the process-wide concurrency
+/// pools (#171), and the legacy sessions this transport opened, by key,
 /// with rmcp's own session table they are checked against (#632).
 #[derive(Clone)]
 struct TransportLimits {
     limiter: Arc<RateLimiter>,
     sessions: Arc<SessionRegistry>,
+    people: PeopleAccess,
     rmcp_sessions: Arc<LocalSessionManager>,
 }
 
 impl TransportLimits {
     /// Forget sessions rmcp has closed, and close the ones that never sent a
-    /// second request within the grace.
-    async fn close_silent_sessions(&self) {
-        let silent = {
+    /// second request within the grace and those whose agent key ended.
+    async fn close_dead_sessions(&self) {
+        let dead = {
             let live = self.rmcp_sessions.sessions.read().await;
-            self.sessions
-                .prune(|id| live.contains_key(id), std::time::Instant::now())
+            self.sessions.prune(
+                |id| live.contains_key(id),
+                |key_id| self.people.agent_with(key_id).is_some(),
+                std::time::Instant::now(),
+            )
         };
-        for id in silent {
+        for id in dead {
             let _ = self.rmcp_sessions.close_session(&Arc::from(id)).await;
         }
     }
 
-    /// Admit a legacy `initialize` under the session caps (#632).
+    /// Admit a legacy `initialize`, under the session caps (#632) when `capped`.
     async fn admit_session(
         &self,
-        token: &McpBearerToken,
+        key_id: &Arc<str>,
+        capped: bool,
     ) -> Result<SessionReservation, std::time::Duration> {
-        self.close_silent_sessions().await;
-        self.sessions.admit(token, std::time::Instant::now())
+        self.close_dead_sessions().await;
+        self.sessions
+            .admit(key_id, capped, std::time::Instant::now())
     }
 }
 
@@ -215,8 +223,8 @@ impl tower::Service<Request<Body>> for HatchdoorMcpTransport {
 
 /// Per-request gate run before any body is collected or dispatched. This is
 /// the preserved security ordering from the hand-written adapter:
-/// enabled check → token configured → Origin allowlist → constant-time bearer
-/// compare (`auth::validate_mcp_request`) → buffered-body protocol-version
+/// enabled check → Origin allowlist → agent key
+/// (`auth::validate_mcp_request`) → buffered-body protocol-version
 /// check with id echo → layered resource protection (#171).
 async fn authorize_mcp_transport(
     State(state): State<AppState>,
@@ -230,29 +238,26 @@ async fn authorize_mcp_transport(
         Ok(config) => config,
         Err(error) => return (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
     };
-    if let Err(response) = validate_mcp_request(&parts.headers, &config) {
-        return *response;
-    }
-
-    // Attach the validated credential so the adapter can attribute (and cap)
-    // long-lived subscriptions per bearer token, and sign a tool call's
-    // transfer links under the token it was admitted on (#587), without
-    // re-reading headers or the live configuration. rmcp exposes these
-    // request extensions to handlers.
-    if let Some(token) = &config.bearer_token {
-        parts
-            .extensions
-            .insert(McpBearerToken(Arc::from(token.as_str())));
-    }
+    let agent = match validate_mcp_request(&parts.headers, &config, &state.people) {
+        Ok(agent) => agent,
+        Err(response) => return *response,
+    };
+    let key_id = agent.key_id().clone();
+    // The adapter asks what this agent reaches, and counts its subscriptions
+    // under its key. rmcp exposes these request extensions to handlers.
+    parts.extensions.insert(agent);
 
     // Any request naming a session after its handshake shows a real client
-    // holds it, so it is never closed as silent (#632).
+    // holds it, so it is never closed as silent (#632). A session belongs to
+    // the key that opened it: to any other, it does not exist.
     if let Some(id) = parts
         .headers
         .get(SESSION_ID_HEADER)
         .and_then(|value| value.to_str().ok())
+        && !limits.sessions.confirm(id, &key_id)
     {
-        limits.sessions.confirm(id);
+        // As rmcp answers for a session it does not know.
+        return (StatusCode::NOT_FOUND, "Not Found: Session not found").into_response();
     }
 
     if parts.method == Method::POST {
@@ -285,13 +290,12 @@ async fn authorize_mcp_transport(
         }
 
         // Layered resource protection (#171): tool calls are quota-limited per
-        // bearer token and concurrency-capped process-wide; protocol,
+        // agent key and concurrency-capped process-wide; protocol,
         // discovery, and list handling stay outside both layers. Rejections
         // happen here — before dispatch — so they carry HTTP 429 with a
         // Retry-After header instead of a JSON-RPC error.
         if config.rate_limits_enabled
             && let Some(charge) = classify_post_body(&body)
-            && let Some(token) = parts.extensions.get::<McpBearerToken>()
         {
             // Concurrency first, so a busy-rejected call does not also spend
             // quota budget on a request that never dispatched.
@@ -300,7 +304,7 @@ async fn authorize_mcp_transport(
                 Err(retry_in) => return too_many_requests(limits::retry_after_seconds(retry_in)),
             };
             if let Err(retry_in) =
-                limiter.check_quota_units(token, std::time::Instant::now(), charge.quota_units)
+                limiter.check_quota_units(&key_id, std::time::Instant::now(), charge.quota_units)
             {
                 return too_many_requests(limits::retry_after_seconds(retry_in));
             }
@@ -317,12 +321,11 @@ async fn authorize_mcp_transport(
         // A legacy handshake opens a session that holds memory until it
         // closes, so it is admitted under the session caps (#632). A modern
         // client has no handshake and opens no session.
-        if config.rate_limits_enabled
-            && !parts.headers.contains_key(SESSION_ID_HEADER)
-            && is_initialize(&body)
-            && let Some(token) = parts.extensions.get::<McpBearerToken>().cloned()
-        {
-            let reservation = match limits.admit_session(&token).await {
+        if !parts.headers.contains_key(SESSION_ID_HEADER) && is_initialize(&body) {
+            let admitted = limits
+                .admit_session(&key_id, config.rate_limits_enabled)
+                .await;
+            let reservation = match admitted {
                 Ok(reservation) => reservation,
                 Err(retry_in) => return too_many_requests(limits::retry_after_seconds(retry_in)),
             };
@@ -445,13 +448,16 @@ mod tests {
                     "HATCHDOOR_MCP_WRITE_ENABLED".to_string(),
                     write_enabled.to_string(),
                 ),
-                (
-                    "HATCHDOOR_MCP_BEARER_TOKEN".to_string(),
-                    TEST_TOKEN.to_string(),
-                ),
             ])
             .expect("configure MCP");
         config
+    }
+
+    /// One admin, whose agent has [`TEST_TOKEN`].
+    fn people_with_an_agent() -> PeopleAccess {
+        let people = PeopleAccess::for_tests();
+        people.test_agent_key(TEST_TOKEN, crate::people::Level::ReadWrite);
+        people
     }
 
     /// A Vault-less `AppState`: an empty registry over a fresh in-memory
@@ -481,7 +487,7 @@ mod tests {
                 tmp.path().join("models"),
             )),
             model_setup_started: Arc::new(std::sync::atomic::AtomicBool::new(true)),
-            people: crate::people::PeopleAccess::for_tests(),
+            people: people_with_an_agent(),
             demo_mode: false,
             demo_analytics: None,
             runtime_config: mcp_runtime_config(false),
@@ -668,7 +674,18 @@ mod tests {
     // Full-stack wire helpers
     // ---------------------------------------------------------------------------
 
+    /// The agent reaches what its person does: every Vault of a test.
+    fn own_every_vault(state: &AppState) {
+        if let Ok(crate::vault_registry::VaultRegistryState::Ready(snapshot)) =
+            state.vault_registry.load()
+        {
+            let vaults: Vec<_> = snapshot.vault_ids().collect();
+            state.people.test_admin_owns(&vaults);
+        }
+    }
+
     fn transport(state: &AppState) -> Router {
+        own_every_vault(state);
         HatchdoorMcpTransport::new(state.clone())
             .router(state)
             .layer(axum::extract::DefaultBodyLimit::max(
@@ -834,6 +851,9 @@ mod tests {
     /// `scoped_arguments` substituting the registered Vault's real ID — for
     /// the tests that are about a malformed `vault_id` or `scope`.
     async fn call_tool_unscoped(state: &AppState, name: &str, arguments: Value) -> Value {
+        if ABOVE_ANY_KEY.contains(&name) {
+            return call_as_a_manager(state, name, arguments).await;
+        }
         let app = transport(state);
         let (session, _) = initialize(&app).await;
         let response = rpc(
@@ -848,7 +868,38 @@ mod tests {
         response_message(response).await
     }
 
+    /// What takes a level that no agent key has yet (#1043).
+    const ABOVE_ANY_KEY: [&str; 8] = [
+        "create_vault",
+        "edit_vault",
+        "enable_vault",
+        "disable_vault",
+        "disconnect_vault",
+        "publish_recovery_branch",
+        "accept_gemma_terms",
+        "decline_gemma_terms",
+    ];
+
+    /// One of [`ABOVE_ANY_KEY`], dispatched for a caller who may, in the shape
+    /// the wire gives.
+    async fn call_as_a_manager(state: &AppState, name: &str, arguments: Value) -> Value {
+        let config = McpConfig::from_snapshot(&state.runtime_snapshot()).expect("config");
+        let access = VaultAccess::to_everything_on(&state.people);
+        let params = json!({"name": name, "arguments": arguments});
+        match crate::mcp::tools::handle_tools_call(state.clone(), access, Some(params), &config)
+            .await
+        {
+            Ok(result) => json!({"result": result}),
+            Err(failure) => {
+                json!({"error": {"code": failure.code, "message": failure.message}})
+            }
+        }
+    }
+
     async fn call_tool(state: &AppState, name: &str, arguments: Value) -> Value {
+        if ABOVE_ANY_KEY.contains(&name) {
+            return call_as_a_manager(state, name, scoped_arguments(state, name, arguments)).await;
+        }
         let app = transport(state);
         let (session, _) = initialize(&app).await;
         let response = rpc(
@@ -874,6 +925,16 @@ mod tests {
         )
         .await;
         response_message(response).await
+    }
+
+    /// Every tool, for a caller who may use them all, in the shape the wire
+    /// gives.
+    fn managers_tools(state: &AppState) -> Value {
+        let config = McpConfig::from_snapshot(&state.runtime_snapshot()).expect("config");
+        let access = VaultAccess::to_everything_on(&state.people);
+        let mut tools = crate::mcp::tools::setup_tools_list(&access);
+        tools.extend(crate::mcp::tools::tools_list(&config, &access));
+        json!({"result": {"tools": tools}})
     }
 
     fn tool_named<'a>(body: &'a Value, name: &str) -> &'a Value {
@@ -933,8 +994,8 @@ mod tests {
         let app = transport(&state);
         let (_session, result) = initialize(&app).await;
         let instructions = result["instructions"].as_str().expect("instructions");
-        assert!(instructions.contains("accept_gemma_terms"));
-        assert!(instructions.contains("does not change ownership of vault data"));
+        assert!(instructions.contains("an admin chooses it in the web app"));
+        assert!(!instructions.contains("gemma_terms"), "{instructions}");
         assert!(
             instructions.contains("search_docs") && instructions.contains("read_docs"),
             "agents are pointed at the bundled manual while setup is pending too"
@@ -1170,8 +1231,6 @@ mod tests {
             names,
             vec![
                 "get_model_setup_status",
-                "accept_gemma_terms",
-                "decline_gemma_terms",
                 "list_vaults",
                 "search_notes",
                 "get_note",
@@ -1482,7 +1541,7 @@ mod tests {
             result["instructions"]
                 .as_str()
                 .unwrap()
-                .contains("accept_gemma_terms")
+                .contains("an admin chooses it in the web app")
         );
     }
 
@@ -1530,7 +1589,7 @@ mod tests {
         .expect("load settings");
         pinned
             .save(
-                ["HATCHDOOR_MCP_ENABLED", "HATCHDOOR_MCP_BEARER_TOKEN"].map(|key| {
+                ["HATCHDOOR_MCP_ENABLED", "HATCHDOOR_MCP_WRITE_ENABLED"].map(|key| {
                     let value = state.runtime_snapshot().required(key).unwrap().to_string();
                     (key.to_string(), value)
                 }),
@@ -2389,7 +2448,7 @@ mod tests {
     async fn sessions_past_the_per_token_cap_are_refused() {
         let (state, _tmp) = test_state();
         let app = transport(&state);
-        for _ in 0..super::super::limits::MAX_SESSIONS_PER_TOKEN {
+        for _ in 0..super::super::limits::MAX_SESSIONS_PER_KEY {
             initialize(&app).await;
         }
         let refused = legacy_initialize(&app).await;
@@ -2412,7 +2471,7 @@ mod tests {
         let (state, _tmp) = test_state();
         let app = transport(&state);
         let mut sessions = Vec::new();
-        for _ in 0..super::super::limits::MAX_SESSIONS_PER_TOKEN {
+        for _ in 0..super::super::limits::MAX_SESSIONS_PER_KEY {
             sessions.push(initialize(&app).await.0);
         }
         assert_eq!(
@@ -2517,17 +2576,17 @@ mod tests {
             "rename_attachment",
             "delete_attachment",
             "list_note_attachments",
-            "create_vault",
-            "edit_vault",
-            "disable_vault",
             "sync_vault",
-            "publish_recovery_branch",
             "refresh_vault",
         ] {
             assert!(
                 names.contains(&expected),
                 "{expected} advertised in write mode"
             );
+        }
+        // No agent key can do these yet (#1043), so none is offered.
+        for above in ABOVE_ANY_KEY {
+            assert!(!names.contains(&above), "{above} advertised to a key");
         }
     }
 
@@ -2618,7 +2677,7 @@ mod tests {
     #[tokio::test]
     async fn publish_recovery_branch_is_advertised_as_a_write_mode_vault_control() {
         let (state, _tmp) = write_state();
-        let tool = tool_named(&tools_list_result(&state).await, "publish_recovery_branch").clone();
+        let tool = tool_named(&managers_tools(&state), "publish_recovery_branch").clone();
         assert_eq!(tool["annotations"]["readOnlyHint"], false, "{tool:#}");
         assert_eq!(tool["annotations"]["destructiveHint"], false, "{tool:#}");
         assert_eq!(tool["annotations"]["idempotentHint"], true, "{tool:#}");
@@ -2848,12 +2907,7 @@ mod tests {
         state.startup.set_terms_required();
         let body = tools_list_result(&state).await;
         let tools = body["result"]["tools"].as_array().expect("tools");
-        for name in [
-            "get_model_setup_status",
-            "accept_gemma_terms",
-            "decline_gemma_terms",
-            "search_notes",
-        ] {
+        for name in ["get_model_setup_status", "search_notes"] {
             assert!(tools.iter().any(|tool| tool["name"] == name), "{name}");
         }
 
@@ -2861,7 +2915,7 @@ mod tests {
         assert_eq!(blocked["result"]["isError"], true);
         assert_eq!(
             blocked["result"]["content"][0]["text"],
-            "Hatchdoor is still being set up. Use get_model_setup_status, accept_gemma_terms, or decline_gemma_terms first."
+            "Hatchdoor is still being set up: an admin has to choose its search model in the web app first. get_model_setup_status shows the choice."
         );
     }
 
@@ -2901,8 +2955,8 @@ mod tests {
     /// retry, never to accept or decline the Gemma terms, while an instance
     /// with no model chosen keeps the choice notice (#762).
     #[tokio::test]
-    async fn the_setup_notice_names_the_terms_tools_only_before_a_model_is_chosen() {
-        const CHOICE: &str = "Hatchdoor is still being set up. Use get_model_setup_status, accept_gemma_terms, or decline_gemma_terms first.";
+    async fn the_setup_notice_names_the_choice_only_before_a_model_is_chosen() {
+        const CHOICE: &str = "Hatchdoor is still being set up: an admin has to choose its search model in the web app first. get_model_setup_status shows the choice.";
         let (state, _tmp) = test_state();
         let notice = |body: &Value| {
             assert_eq!(body["result"]["isError"], true, "{body}");
@@ -2940,8 +2994,8 @@ mod tests {
     /// Naming the terms tools there invited an agent to switch models. With
     /// no model chosen, the failed setup keeps the choice notice (#775).
     #[tokio::test]
-    async fn a_failed_setup_names_the_terms_tools_only_when_no_model_is_chosen() {
-        const CHOICE: &str = "Hatchdoor is still being set up. Use get_model_setup_status, accept_gemma_terms, or decline_gemma_terms first.";
+    async fn a_failed_setup_names_the_choice_only_when_no_model_is_chosen() {
+        const CHOICE: &str = "Hatchdoor is still being set up: an admin has to choose its search model in the web app first. get_model_setup_status shows the choice.";
         let (state, _tmp) = test_state();
         let notice = |body: &Value| {
             assert_eq!(body["result"]["isError"], true, "{body}");
@@ -3108,7 +3162,8 @@ mod tests {
     /// `list_vaults`' one Vault, after checking the whole result against the
     /// advertised `outputSchema` and its text rendering against the payload.
     async fn listed_vault(state: &AppState) -> Value {
-        let body = call_tool(state, "list_vaults", json!({})).await;
+        // Only who manages a Vault is told why something about it failed.
+        let body = call_as_a_manager(state, "list_vaults", json!({})).await;
         let payload = &body["result"]["structuredContent"];
         let schema = serde_json::to_value(
             crate::mcp::results::output_schema_for("list_vaults").expect("schema"),
@@ -3261,7 +3316,7 @@ mod tests {
             json!({
                 "content": [{
                     "type": "text",
-                    "text": "Hatchdoor is still being set up. Use get_model_setup_status, accept_gemma_terms, or decline_gemma_terms first.",
+                    "text": "Hatchdoor is still being set up: an admin has to choose its search model in the web app first. get_model_setup_status shows the choice.",
                 }],
                 "isError": true,
             }),
@@ -3453,7 +3508,7 @@ mod tests {
         assert_eq!(blocked["result"]["isError"], true, "{blocked:#}");
         assert_eq!(
             blocked["result"]["content"][0]["text"],
-            "Hatchdoor is still being set up. Use get_model_setup_status, accept_gemma_terms, or decline_gemma_terms first."
+            "Hatchdoor is still being set up: an admin has to choose its search model in the web app first. get_model_setup_status shows the choice."
         );
 
         let listed = call_tool(&state, "list_vaults", json!({})).await;
@@ -3634,8 +3689,8 @@ mod tests {
         assert_eq!(error["code"], "vault_path_outside_mount", "{body}");
         assert_eq!(error["retryable"], false);
         assert_eq!(
-            error["docs"]["heading"], "adding-or-moving-a-vault",
-            "the refusal points at the agent guide: {body}"
+            error["docs"]["heading"], "vault-collection-discovery-and-management",
+            "the refusal points at the rule in the tools reference: {body}"
         );
         assert!(
             error["message"]
@@ -5065,103 +5120,6 @@ mod tests {
         );
     }
 
-    /// A tool call admitted on a token that rotates before its body has
-    /// arrived mints its link under the token it was admitted on, so the link
-    /// does not outlive the rotation (#587).
-    #[tokio::test]
-    async fn a_link_minted_across_a_token_rotation_is_signed_with_the_admitting_token() {
-        use std::convert::Infallible;
-        use tokio_stream::StreamExt;
-
-        let (state, _tmp) = test_state();
-        let vault_id = state
-            .vaults
-            .snapshot()
-            .vaults
-            .keys()
-            .next()
-            .copied()
-            .expect("registered test Vault");
-        let vault_path = registered_vault_path(&state);
-        std::fs::create_dir_all(vault_path.join("Sources")).expect("sources dir");
-        std::fs::write(vault_path.join("Sources/diagram.png"), b"png-bytes").expect("attachment");
-
-        let app = transport(&state);
-        let (session, _) = initialize(&app).await;
-        let payload = json!({
-            "jsonrpc":"2.0","id":92,"method":"tools/call",
-            "params":{"name":"get_attachment","arguments":scoped_arguments(
-                &state, "get_attachment", json!({"relative_path": "Sources/diagram.png"}))}
-        })
-        .to_string();
-        // The body arrives only after admission, and rotates the token on
-        // its way in.
-        let rotating = state.runtime_config.clone();
-        let body = tokio_stream::once(()).then(move |()| {
-            rotating
-                .save([(
-                    "HATCHDOOR_MCP_BEARER_TOKEN".to_string(),
-                    "rotated".to_string(),
-                )])
-                .expect("rotate");
-            let payload = payload.clone();
-            async move { Ok::<_, Infallible>(axum::body::Bytes::from(payload)) }
-        });
-        let mut request = Request::builder()
-            .method("POST")
-            .uri("/mcp")
-            .header("host", "localhost")
-            .header("mcp-session-id", session.id.clone())
-            .header("accept", "application/json, text/event-stream")
-            .header("content-type", "application/json");
-        for (name, value) in auth_headers(TEST_TOKEN) {
-            request = request.header(name, value);
-        }
-        let response = app
-            .clone()
-            .oneshot(request.body(Body::from_stream(body)).expect("request"))
-            .await
-            .expect("response");
-        let answer = response_message(response).await;
-        assert_eq!(answer["result"]["isError"], false, "{answer}");
-        assert_eq!(
-            state
-                .runtime_config
-                .snapshot()
-                .required("HATCHDOOR_MCP_BEARER_TOKEN")
-                .unwrap(),
-            "rotated"
-        );
-
-        let url = answer["result"]["structuredContent"]["content"]["download_url"]
-            .as_str()
-            .expect("download_url");
-        let query = url.split_once('?').map(|(_, query)| query);
-        let links = &state.transfer_links;
-        assert!(
-            links
-                .verify_download(
-                    &links.key(&state.runtime_config, "rotated"),
-                    vault_id,
-                    "Sources/diagram.png",
-                    query,
-                )
-                .is_err(),
-            "a link minted on the old token must not redeem under the new one: {url}"
-        );
-        assert!(
-            links
-                .verify_download(
-                    &links.key(&state.runtime_config, TEST_TOKEN),
-                    vault_id,
-                    "Sources/diagram.png",
-                    query,
-                )
-                .is_ok(),
-            "the link is signed under the token the call was admitted on: {url}"
-        );
-    }
-
     /// Behind a proxy the arriving host is not the one agents reach, so the
     /// public-address setting wins whenever it is set.
     #[tokio::test]
@@ -5202,11 +5160,11 @@ mod tests {
         std::fs::write(vault_path.join("clip.png"), b"png").expect("attachment");
         let config = McpConfig {
             enabled: true,
-            bearer_token: Some(TEST_TOKEN.to_string()),
             ..McpConfig::disabled()
         };
         let failure = crate::mcp::tools::handle_tools_call(
             state.clone(),
+            VaultAccess::to_everything_on(&state.people),
             Some(json!({
                 "name": "get_attachment",
                 "arguments": {"vault_id": vault_id_of(&state), "relative_path": "clip.png"}
@@ -5492,24 +5450,33 @@ mod tests {
         let mut demo = state.clone();
         demo.demo_mode = true;
 
-        let tool = |state: AppState, name: &'static str, arguments: Value| async move {
-            let result = crate::mcp::tools::handle_tools_call(
-                state,
-                Some(json!({"name": name, "arguments": arguments})),
-                // The token and origin a live MCP call would carry, which a
-                // `get_attachment` download link is minted from.
-                &McpConfig {
-                    bearer_token: Some(TEST_TOKEN.to_string()),
-                    request_origin: Some("http://localhost".to_string()),
-                    client_name: None,
-                    ..McpConfig::disabled()
-                },
-            )
-            .await
-            .expect("tool result");
-            result["structuredContent"]["code"]
-                .as_str()
-                .map(str::to_string)
+        own_every_vault(&state);
+        let agent = state
+            .people
+            .agent_behind(TEST_TOKEN)
+            .expect("the agent's key");
+        let access = state.people.vaults_of_agent(&agent, false);
+        let tool = |state: AppState, name: &'static str, arguments: Value| {
+            let access = access.clone();
+            async move {
+                let result = crate::mcp::tools::handle_tools_call(
+                    state,
+                    access,
+                    Some(json!({"name": name, "arguments": arguments})),
+                    // The origin a live MCP call would carry, which a
+                    // `get_attachment` download link is minted from.
+                    &McpConfig {
+                        request_origin: Some("http://localhost".to_string()),
+                        client_name: None,
+                        ..McpConfig::disabled()
+                    },
+                )
+                .await
+                .expect("tool result");
+                result["structuredContent"]["code"]
+                    .as_str()
+                    .map(str::to_string)
+            }
         };
 
         // An ordinary instance still reads all of them.
@@ -7041,7 +7008,18 @@ mod tests {
             "ack carries the subscription metadata"
         );
 
-        // The catalogue changed seam fires; the client hears about it.
+        // A change that leaves this agent's own tools as they were says
+        // nothing. One that adds the write tools does.
+        state.mcp_tools_changed.send(()).expect("broadcast");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(rx.try_recv().is_err());
+        state
+            .runtime_config
+            .save([(
+                "HATCHDOOR_MCP_WRITE_ENABLED".to_string(),
+                "true".to_string(),
+            )])
+            .expect("save");
         state.mcp_tools_changed.send(()).expect("broadcast");
         let event = next_message(&mut rx).await;
         assert_eq!(event["method"], "notifications/tools/list_changed");
@@ -7786,6 +7764,7 @@ mod tests {
         };
         let reply = crate::mcp::tools::batch_with_item_hook(
             state.clone(),
+            VaultAccess::to_everything_on(&state.people),
             json!({"operations": [
                 {"op": "get_note", "arguments": {"vault_id": vault_id, "slug": "home"}},
                 edit_home(vault_id, "from_batch")

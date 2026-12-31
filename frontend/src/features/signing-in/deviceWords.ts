@@ -1,7 +1,7 @@
 // A device and a date, in the words of a person's own page.
 
 import { formatWhen } from "../settings";
-import type { Device, OwnPage, OwnSignIn } from "./ownPage";
+import type { Device, OwnPage } from "./ownPage";
 
 /** "28 December", with the year when it is another one. */
 export function onDay(moment: string): string {
@@ -15,7 +15,7 @@ export function onDay(moment: string): string {
 }
 
 /** "2 hours ago", and the day once it is longer than a day. */
-export function lastUsed({ last_used_at }: OwnSignIn): string {
+export function lastUsed(last_used_at: string): string {
   const day = 24 * 60 * 60 * 1000;
   return Date.now() - Date.parse(last_used_at) < day
     ? (formatWhen(last_used_at) ?? onDay(last_used_at))

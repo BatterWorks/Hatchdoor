@@ -2,7 +2,7 @@
 // `docs/maintenance/mcp-conformance-run.md` describes, as one command.
 //
 // It needs the dev server already up (`just dev-start`, then `just
-// dev-wait`). It puts a proxy that adds the bearer token in front of `/mcp`,
+// dev-wait`). It puts a proxy that adds the test person's agent key in front of `/mcp`,
 // because the suite sends none, then restarts the backend in each write
 // posture (write-enabled, then read-only) and runs the pinned suite once per
 // protocol revision the build supports. Each run's results, with its console
@@ -14,7 +14,7 @@
 // written by hand: whether a baseline entry is still justified is a judgment.
 //
 // Every address is built from `DEV_HOST`, so this cannot reach a deployed
-// instance. The token is cut from everything printed and written.
+// instance. The key is cut from everything printed and written.
 
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -24,14 +24,13 @@ import path from "node:path";
 import {
   BACKEND_PORT,
   DEV_HOST,
-  MCP_TOKEN_SETTING,
-  devSetting,
   notAnswering,
   portFrom,
   runScrubbed,
   scrubbed,
   takeOption,
 } from "./dev-common.mjs";
+import { devAgentKey } from "./dev-person.mjs";
 import { openSession } from "./mcp-call.mjs";
 import { ROOT, ToolError } from "./proto-common.mjs";
 
@@ -84,9 +83,9 @@ export function withoutColour(text) {
   return text.replace(/\u001b\[[0-9;]*m/g, "");
 }
 
-// Forwards every request to `target` with the bearer token added. Resolves
+// Forwards every request to `target` with the agent key added. Resolves
 // once it listens on 127.0.0.1:`port`.
-export function startProxy({ target, token, port }) {
+export function startProxy({ target, key, port }) {
   const upstream = new URL(target);
   const server = http.createServer(async (request, response) => {
     const chunks = [];
@@ -102,7 +101,7 @@ export function startProxy({ target, token, port }) {
         headers: {
           ...request.headers,
           host: upstream.host,
-          authorization: `Bearer ${token}`,
+          authorization: `Bearer ${key}`,
         },
       },
       (answer) => {
@@ -174,7 +173,7 @@ function restoreBackend() {
 }
 
 // Runs one command, its output shown as it comes and kept, colour removed,
-// with the token cut.
+// with the key cut.
 function runShown(command, args, secrets) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd: ROOT });
@@ -203,13 +202,6 @@ async function main() {
   if (!(await answers(health))) {
     throw new ToolError(notAnswering("dev server", health));
   }
-  const token = devSetting(MCP_TOKEN_SETTING);
-  if (!token) {
-    throw new ToolError(
-      `${MCP_TOKEN_SETTING} is not set in the environment or .env, and /mcp refuses every request without it`,
-    );
-  }
-
   const date = today();
   const revisions = protocolRevisions(
     fs.readFileSync(path.join(ROOT, PROTOCOL_CONFIG), "utf8"),
@@ -240,9 +232,10 @@ async function main() {
   const runnerVersion = version.stdout.trim();
   console.log(`Runner: ${RUNNER} (--version: ${runnerVersion})`);
 
+  const key = await devAgentKey({ backendPort: port });
   const proxy = await startProxy({
     target: `http://${DEV_HOST}:${port}`,
-    token,
+    key,
     port: PROXY_PORT,
   });
   const tools = {};
@@ -262,7 +255,7 @@ async function main() {
         HATCHDOOR_MCP_ENABLED: "true",
         HATCHDOOR_MCP_WRITE_ENABLED: String(posture.write),
       });
-      const session = await openSession({ port, token });
+      const session = await openSession({ port, key });
       try {
         tools[posture.name] = (await session.tools()).length;
       } finally {
@@ -285,7 +278,7 @@ async function main() {
           run.dir,
         ];
         console.log(`\n$ npx ${command.join(" ")}`);
-        const result = await runShown("npx", command, [token]);
+        const result = await runShown("npx", command, [key]);
         fs.mkdirSync(path.join(ROOT, run.dir), { recursive: true });
         fs.writeFileSync(path.join(ROOT, run.dir, "summary.txt"), result.output);
         run.status = result.status;
@@ -324,5 +317,6 @@ async function main() {
 }
 
 if (process.argv[1] === import.meta.filename) {
-  await runScrubbed(main, () => [devSetting(MCP_TOKEN_SETTING)]);
+  // What a session throws is clean already.
+  await runScrubbed(main, () => []);
 }

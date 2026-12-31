@@ -4,7 +4,7 @@ tags: [type/how-to, topic/vaults]
 
 # How to manage multiple Vaults
 
-You can keep several Vaults in one Hatchdoor, for example one for work notes and one for home. Each is its own folder, and you can pause or remove each one on its own. This page covers living with more than one: adding another, pausing and resuming, disconnecting and bringing back, giving one to somebody else, and asking an agent to do some of that.
+You can keep several Vaults in one Hatchdoor, for example one for work notes and one for home. Each is its own folder, and you can pause or remove each one on its own. This page covers living with more than one: adding another, pausing and resuming, disconnecting and bringing back, giving one to somebody else, and what an agent can do.
 
 Hatchdoor never picks a Vault for you: there is no "default" Vault. Agents name the Vault they mean on every call.
 
@@ -72,20 +72,11 @@ For admins. **Give to someone else** on the Vault's page makes another person it
 
 It is refused when the new owner's home folder already has a folder with that name, when the folder holds another Vault or is inside one, and when the Vault is one part of a larger Git repository that Hatchdoor did not download itself.
 
-## Ask an agent to do it
+## What an agent can do
 
-An agent manages Vaults with MCP tools, and needs **Let assistants change notes** turned on for anything but looking. See [[MCP tools reference#Vault collection: discovery and management]] for every parameter. You can ask in plain words, for example "pause my Work Vault in Hatchdoor". The agent then follows this pattern:
+An agent sees the Vaults its key reaches, with `list_vaults`, and can tell you what state each is in. With a key at **Read and write** it can also ask for a sync, a retry or a new search index: "sync my Work Vault in Hatchdoor". See [[MCP tools reference#Vault collection: discovery and management]].
 
-```text
-1. Call list_vaults. Read the target Vault's vault_id and the current registry_revision.
-2. Call enable_vault / disable_vault / disconnect_vault with that vault_id and expected_registry_revision.
-3. If the registry_revision is out of date, the call is refused rather than racing another change. Re-read list_vaults and retry.
-```
-
-Creating a Vault works the same way, with `create_vault`: from a folder, from a Git address, or as a new empty one. An agent uses the shared MCP password in this version, so the first admin owns what it adds, and a new or downloaded Vault goes into that admin's home folder. [[How to deploy Hatchdoor with an agent]] shows an agent setting up Hatchdoor and its first Vault from scratch. An agent can add or move a Vault only to a folder inside the shared folder (`VAULT_PATH`, `/data/vault` in the stock install). A folder anywhere else is refused with `vault_path_outside_mount`: add that one from **Settings** yourself, and the agent can manage it from then on.
-
-> [!tip]
-> `list_vaults` always works, with or without write access, so an agent can look at every Vault, its status and what it allows before deciding anything needs to change. Every tool that changes a Vault or asks it to do something needs write access: `create_vault`, `edit_vault`, `enable_vault`, `disable_vault`, `disconnect_vault`, `sync_vault`, `retry_vault`, `refresh_vault` and `publish_recovery_branch`.
+Adding, changing, pausing and disconnecting a Vault is for people, in the web app: no agent key can do that in this version. An agent that sets Hatchdoor up from scratch adds the first Vault with your own sign-in, as [[How to deploy Hatchdoor with an agent]] shows.
 
 ---
 

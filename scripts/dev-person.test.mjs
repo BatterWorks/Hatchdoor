@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
-import { TEST_PERSON, codeAt, devSignIn, own, personFile, reset } from "./dev-person.mjs";
+import { TEST_PERSON, codeAt, devAgentKey, devSignIn, own, personFile, reset } from "./dev-person.mjs";
 import {
+  FAKE_KEY,
   FAKE_TOKEN,
   fakePeople,
   freePort,
@@ -68,6 +69,34 @@ test("the test person sets up an instance nobody has, and signs in after that", 
   });
 });
 
+test("the test person makes one agent key, and another once that one is gone", async () => {
+  const people = fakePeople();
+  await withBackend(people, async (at) => {
+    writeSetupLink(at.devDir);
+    assert.equal(await devAgentKey(at), FAKE_KEY);
+    assert.equal(await devAgentKey(at), FAKE_KEY);
+    assert.equal(people.keys.length, 1);
+    const [{ level, vaults, ends_at }] = people.keys;
+    assert.deepEqual([level, vaults, ends_at], ["read_write", "every", null]);
+
+    // It stays through a new sign-in.
+    const { sign_in: _, ...signedOut } = kept(at.devDir);
+    fs.writeFileSync(personFile(at.devDir), JSON.stringify(signedOut));
+    people.forgetCodes();
+    assert.equal(await devAgentKey(at), FAKE_KEY);
+    assert.equal(people.keys.length, 1);
+
+    people.keys[0].ended = true;
+    people.forgetCodes();
+    assert.equal(await devAgentKey(at), FAKE_KEY);
+    assert.equal(kept(at.devDir).agent_key.id, "key-2");
+
+    people.connect = false;
+    await assert.rejects(devAgentKey(at), /agents can't connect.*HATCHDOOR_MCP_ENABLED=true/);
+    assert.equal(people.keys.length, 2);
+  });
+});
+
 test("a test person from before codes adds one", async () => {
   const people = fakePeople({ state: "signed_out", password: "older" });
   await withBackend(people, async (at) => {
@@ -114,7 +143,7 @@ test("a reset takes everybody off and keeps the rest of the state", async () => 
   const state = path.join(devDir, "state");
   try {
     writeSetupLink(devDir);
-    for (const file of ["people.json", "sign-ins.json", "vault-access.json", "reset-links.json", "activity.jsonl", "vaults.json"]) {
+    for (const file of ["people.json", "sign-ins.json", "vault-access.json", "agent-keys.json", "reset-links.json", "activity.jsonl", "vaults.json"]) {
       fs.writeFileSync(path.join(state, file), "{}");
     }
     fs.writeFileSync(personFile(devDir), "{}");

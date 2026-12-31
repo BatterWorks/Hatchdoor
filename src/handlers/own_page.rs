@@ -10,19 +10,45 @@ use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::people::{AuthenticatorResponse, RequestCaller, done, no_store, refusal, unreadable};
 use crate::app_state::AppState;
-use crate::people::{Actor, NewPassword};
+use crate::people::{Actor, NewPassword, OwnPage};
+
+#[derive(Serialize)]
+struct OwnPageResponse {
+    #[serde(flatten)]
+    page: OwnPage,
+    agents: AgentSwitches,
+}
+
+/// The two switches of the server over every agent key, which only an admin
+/// flips and which decide what anyone's key can do now.
+#[derive(Serialize)]
+struct AgentSwitches {
+    connect: bool,
+    change_notes: bool,
+}
 
 /// `GET /api/v1/me`
 pub async fn own_page_handler(
     State(state): State<AppState>,
     Extension(actor): Extension<Actor>,
 ) -> Response {
+    let agents = match AppState::runtime_mcp_config(&state.runtime_snapshot()) {
+        Ok(mcp) => AgentSwitches {
+            connect: mcp.enabled,
+            change_notes: mcp.write_enabled,
+        },
+        // `/mcp` lets nobody in under settings it cannot read.
+        Err(_) => AgentSwitches {
+            connect: false,
+            change_notes: false,
+        },
+    };
     match state.people.own_page(&actor) {
-        Ok(page) => no_store(Json(page).into_response()),
+        Ok(page) => no_store(Json(OwnPageResponse { page, agents }).into_response()),
         Err(refused) => refusal(refused),
     }
 }

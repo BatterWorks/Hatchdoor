@@ -4,6 +4,8 @@
 
 import { vi } from "vitest";
 
+import type { AgentKey } from "../features/agent-keys";
+import type { VaultSummary } from "../types";
 import type { OwnPage, OwnSignIn } from "../features/signing-in/ownPage";
 
 export const RIGHT_CODE = "123456";
@@ -34,6 +36,29 @@ export const CHROME: OwnSignIn = {
   ends_at: null,
 };
 
+/** A key as the server lists it. */
+export const aKey = (over: Partial<AgentKey> = {}): AgentKey => ({
+  id: "key-1",
+  person_id: "id-lotte",
+  name: "Claude Code on the laptop",
+  level: "read_write",
+  vaults: "every",
+  made_at: "2026-11-04T10:00:00Z",
+  made_by: null,
+  ends_at: null,
+  ended: false,
+  last_used_at: "2026-12-30T09:40:00Z",
+  ...over,
+});
+export const SECRET = "hdk-the-secret-of-this-test";
+
+/** What a request asks for, without the proof it gives. */
+const without = (body: Record<string, unknown>) => {
+  const rest = { ...body };
+  delete rest.proof;
+  return rest;
+};
+
 const refusal = (
   status: number,
   code: string,
@@ -59,11 +84,18 @@ export function fakeOwnPage(over: Partial<OwnPage> = {}) {
       authenticator: { added_at: "2026-11-03T10:00:00Z" },
       proved_until: null,
       sign_ins: [HERE, CHROME],
+      agent_keys: [],
+      agents: { connect: true, change_notes: true },
       notices: [],
       ...over,
     } as OwnPage,
-    /** The changes sent, as `[route, body]`. */
+    /** The changes sent, as `[route, body]`. One that is no POST or PUT has
+     * its method before the route. */
     sent: [] as [string, Record<string, unknown>][],
+    /** What the server says its address is, once one is set. */
+    address: null as string | null,
+    /** The Vaults they reach. */
+    vaults: [] as VaultSummary[],
   };
   const change = (part: Partial<OwnPage>) => {
     server.page = { ...server.page, ...part };
@@ -72,7 +104,32 @@ export function fakeOwnPage(over: Partial<OwnPage> = {}) {
   const onlyHere = () => ({
     sign_ins: server.page.sign_ins.filter((signIn) => signIn.this_device),
   });
-  const answer = (route: string, body: Record<string, unknown>) => {
+  const more = (key: AgentKey, body: Record<string, unknown>) =>
+    (body.level === "read_write" && key.level === "read") ||
+    (body.vaults !== undefined && key.vaults !== "every");
+  const answer = (
+    route: string,
+    body: Record<string, unknown>,
+    method = "POST",
+  ) => {
+    const keyId = route.split("agent-keys/")[1];
+    const key = server.page.agent_keys.find(({ id }) => id === keyId);
+    if (method === "DELETE" && key) {
+      return change({
+        agent_keys: server.page.agent_keys.filter((each) => each !== key),
+      });
+    }
+    const changed = () => {
+      const changes = without(body);
+      return change({
+        agent_keys: server.page.agent_keys.map((each) =>
+          each === key ? { ...each, ...changes } : each,
+        ),
+      });
+    };
+    if (method === "PATCH" && key && !more(key, body)) {
+      return changed();
+    }
     if (route === "notices/settle") {
       const ids = body.ids as string[];
       return change({
@@ -119,8 +176,24 @@ export function fakeOwnPage(over: Partial<OwnPage> = {}) {
         });
       case "sign-ins/end-others":
         return change(onlyHere());
+      case "agent-keys": {
+        change({
+          agent_keys: [
+            aKey({ ...without(body), id: "key-new", last_used_at: null }),
+            ...server.page.agent_keys,
+          ],
+        });
+        return new Response(
+          JSON.stringify({
+            id: "key-new",
+            key: SECRET,
+            address: server.address,
+          }),
+          { status: 201 },
+        );
+      }
       default:
-        return change({});
+        return key ? changed() : change({});
     }
   };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -128,13 +201,25 @@ export function fakeOwnPage(over: Partial<OwnPage> = {}) {
     if (url === "/api/v1/me") {
       return new Response(JSON.stringify(server.page));
     }
+    if (url === "/api/v1/vaults") {
+      return new Response(
+        JSON.stringify({
+          registry_revision: 1,
+          collection_revision: 1,
+          demo_mode: false,
+          vaults: server.vaults,
+        }),
+      );
+    }
     if (!url.startsWith("/api/v1/me/")) {
       return new Response(null, { status: 204 });
     }
     const route = url.slice("/api/v1/me/".length);
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-    server.sent.push([route, body]);
-    return answer(route, body);
+    const method = init?.method;
+    const isNamed = method === "PATCH" || method === "DELETE";
+    server.sent.push([isNamed ? `${method} ${route}` : route, body]);
+    return answer(route, body, method);
   });
   return server;
 }

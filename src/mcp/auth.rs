@@ -1,5 +1,5 @@
-//! Per-request MCP authorization: bearer-token check, Origin allow-listing
-//! (anti-DNS-rebinding), and protocol-version validation. This is the security
+//! Per-request MCP authorization: Origin allow-listing (anti-DNS-rebinding),
+//! the agent key, and protocol-version validation. This is the security
 //! gate the `/mcp` transport runs before dispatching any tool; it is distinct
 //! from the static configuration parsing in `config`.
 
@@ -8,18 +8,19 @@ use axum::response::{IntoResponse, Response};
 use serde_json::Value;
 
 use crate::mcp::protocol::jsonrpc_error_response;
+use crate::people::{Agent, PeopleAccess};
 
 use super::config::{McpConfig, is_supported_protocol_version};
 
-pub fn validate_mcp_request(headers: &HeaderMap, config: &McpConfig) -> Result<(), Box<Response>> {
+/// Who is asking, once MCP is on, the page that asks is an allowed one and the
+/// key works, in that order. Counts as a use of the key.
+pub fn validate_mcp_request(
+    headers: &HeaderMap,
+    config: &McpConfig,
+    people: &PeopleAccess,
+) -> Result<Agent, Box<Response>> {
     if !config.enabled {
         return Err(Box::new(StatusCode::NOT_FOUND.into_response()));
-    }
-
-    if config.bearer_token.is_none() {
-        return Err(Box::new(unauthorized(
-            "MCP requires HATCHDOOR_MCP_BEARER_TOKEN",
-        )));
     }
 
     if let Some(origin) = headers.get(header::ORIGIN).and_then(header_to_str)
@@ -33,21 +34,16 @@ pub fn validate_mcp_request(headers: &HeaderMap, config: &McpConfig) -> Result<(
         )));
     }
 
-    if let Some(expected_token) = &config.bearer_token {
-        let authorized = crate::auth::presented_bearer(headers).is_some_and(|presented| {
-            crate::auth::constant_time_eq(presented.as_bytes(), expected_token.as_bytes())
-        });
-        if !authorized {
-            return Err(Box::new(unauthorized(
-                "Missing or invalid MCP bearer token",
-            )));
-        }
-    }
-
-    Ok(())
+    crate::auth::presented_bearer(headers)
+        .and_then(|secret| people.agent_behind(secret))
+        .ok_or_else(|| {
+            Box::new(unauthorized(
+                "Missing or unknown agent key. It may have ended or been cancelled: ask the person you work for to make one on their own page in the Hatchdoor web app.",
+            ))
+        })
 }
 
-/// Hatchdoor's own token-gate refusal, marked so the web app can tell it from
+/// Hatchdoor's own refusal, marked so the web app can tell it from
 /// a sign-in proxy's `401` (#812).
 fn unauthorized(message: &str) -> Response {
     (
@@ -124,36 +120,28 @@ mod tests {
     use super::*;
     use crate::mcp::config::McpConfig;
 
-    #[test]
-    fn validate_mcp_request_rejects_read_only_without_token() {
+    #[tokio::test]
+    async fn validate_mcp_request_takes_an_agent_key_with_the_scheme_in_any_case() {
         let mut config = McpConfig::disabled();
         config.enabled = true;
-        config.write_enabled = false;
-        config.bearer_token = None;
-
-        let result = validate_mcp_request(&HeaderMap::new(), &config);
-        let response = *result.expect_err("read-only MCP without a token must be rejected");
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(response.headers()["x-hatchdoor-auth"], "required");
-    }
-
-    #[test]
-    fn validate_mcp_request_accepts_the_bearer_scheme_in_any_case() {
-        let mut config = McpConfig::disabled();
-        config.enabled = true;
-        config.bearer_token = Some("secret".to_string());
+        let people = PeopleAccess::for_tests();
+        people.test_agent_key("secret", crate::people::Level::Read);
         for (value, accepted) in [
-            ("Bearer secret", true),
-            ("bearer secret", true),
-            ("BEARER  secret", true),
-            ("bearer wrong", false),
-            ("Bearersecret", false),
+            (Some("Bearer secret"), true),
+            (Some("bearer secret"), true),
+            (Some("BEARER  secret"), true),
+            (Some("bearer wrong"), false),
+            (Some("Bearersecret"), false),
+            (None, false),
         ] {
             let mut headers = HeaderMap::new();
-            headers.insert(header::AUTHORIZATION, HeaderValue::from_static(value));
-            let result = validate_mcp_request(&headers, &config);
+            if let Some(value) = value {
+                headers.insert(header::AUTHORIZATION, HeaderValue::from_static(value));
+            }
+            let result = validate_mcp_request(&headers, &config, &people);
             assert_eq!(result.is_ok(), accepted, "{value:?}");
             if let Err(response) = result {
+                assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
                 assert_eq!(response.headers()["x-hatchdoor-auth"], "required");
             }
         }

@@ -35,7 +35,7 @@ If the Vault shows an error once it is added, the usual causes are:
 
 If you left `HOST_VAULT_PATH` out of `.env`, Hatchdoor sees a `vault` folder next to `compose.yaml`. It starts empty, and Hatchdoor never fills it with example notes, so a Vault made from it stays empty until you add Markdown files or write notes in Hatchdoor.
 
-An agent can add the Vault for you instead, with the `create_vault` MCP tool, once you have connected it in [[Connect your agent]]. It can add a folder inside the shared folder, `/data/vault`, the same folders the list shows, start an empty Vault, or download one from Git.
+Adding a Vault is for you to do: no agent key can do it in this version. An agent that [[How to deploy Hatchdoor with an agent|installs Hatchdoor for you]] adds the first one with your own sign-in.
 
 ## Start with an empty Vault
 

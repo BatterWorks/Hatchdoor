@@ -76,6 +76,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::app_state::AppState;
+use crate::people::VaultAccess;
 use crate::vault_registry::VaultId;
 
 use super::super::config::McpConfig;
@@ -262,10 +263,11 @@ fn unknown_keys(
 
 pub(super) async fn batch_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
     config: &McpConfig,
 ) -> Result<Value, JsonRpcFailure> {
-    run_batch(state, arguments, config, &mut |_| {}).await
+    run_batch(state, access, arguments, config, &mut |_| {}).await
 }
 
 /// [`batch_tool`], calling `before_item` with each item's index just before
@@ -273,6 +275,7 @@ pub(super) async fn batch_tool(
 /// between two items, which nothing outside the call can otherwise time.
 pub(super) async fn run_batch(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
     config: &McpConfig,
     before_item: &mut (dyn FnMut(usize) + Send),
@@ -322,7 +325,7 @@ pub(super) async fn run_batch(
     // nothing outside this call can land a write that a later chained item's
     // substituted hash would then silently overwrite, and no two concurrent
     // batches can take two Vaults in opposite orders.
-    let mut locks = lock_touched_vaults(&state, config, &args.operations).await;
+    let mut locks = lock_touched_vaults(&state, &access, config, &args.operations).await;
     let mut items = Vec::with_capacity(args.operations.len());
     let mut succeeded = 0usize;
     let mut failed = 0usize;
@@ -337,6 +340,7 @@ pub(super) async fn run_batch(
         let remaining = BATCH_REPLY_BUDGET.saturating_sub(reply_bytes);
         let mut item = match dispatch_one(
             state.clone(),
+            &access,
             config,
             &op,
             arguments,
@@ -417,6 +421,7 @@ pub(super) async fn run_batch(
 /// writing to a Vault this call does not hold.
 async fn lock_touched_vaults(
     state: &AppState,
+    access: &VaultAccess,
     config: &McpConfig,
     operations: &[BatchOperation],
 ) -> VaultLocks {
@@ -440,7 +445,7 @@ async fn lock_touched_vaults(
 
     locks.held.reserve(vault_ids.len());
     for vault_id in vault_ids {
-        match lock_one_vault(state, vault_id, config).await {
+        match lock_one_vault(state, access, vault_id, config).await {
             Ok(locked) => locks.held.push(locked),
             Err(failure) => locks.unlocked.push(UnlockedVault {
                 vault_id,
@@ -465,6 +470,7 @@ const MUTATION_ACQUIRE_ATTEMPTS: usize = 4;
 /// that retires the control block while this is queued behind it.
 async fn lock_one_vault(
     state: &AppState,
+    access: &VaultAccess,
     vault_id: VaultId,
     config: &McpConfig,
 ) -> Result<LockedVault, JsonRpcFailure> {
@@ -472,7 +478,7 @@ async fn lock_one_vault(
     for _ in 0..MUTATION_ACQUIRE_ATTEMPTS {
         // Resolved inside the loop: after a retirement the live block is a
         // different one, and it is the live block this call must run on.
-        let vault = write::scoped_vault_by_id(state, vault_id, config)?;
+        let vault = write::scoped_vault_by_id(state, access, vault_id, config)?;
         match write::acquire_mutation(&vault).await {
             Ok(guard) => {
                 return Ok(LockedVault {
@@ -494,6 +500,7 @@ async fn lock_one_vault(
 /// [`lock_touched_vaults`].
 async fn dispatch_one(
     state: AppState,
+    access: &VaultAccess,
     config: &McpConfig,
     op: &str,
     arguments: Value,
@@ -507,7 +514,9 @@ async fn dispatch_one(
         "get_attachment" => {
             let limit = config.base64_limit();
             let cap = limit.min(base64_bytes_fitting(reply_budget));
-            let mut value = super::read::get_attachment_tool(state, arguments, config, cap).await?;
+            let mut value =
+                super::read::get_attachment_tool(state, access.clone(), arguments, config, cap)
+                    .await?;
             // The refusal names the cap it was held to; when that was the
             // reply's room rather than the base64 limit, it says so, since
             // the same call made on its own may well be answered.
@@ -523,7 +532,9 @@ async fn dispatch_one(
             }
             Ok(value)
         }
-        _ if READ_OPS.contains(&op) => dispatch_read_tool(state, config, op, arguments).await,
+        _ if READ_OPS.contains(&op) => {
+            dispatch_read_tool(state, access.clone(), config, op, arguments).await
+        }
         _ if WRITE_OPS.contains(&op) => {
             // The refusal carries a stable string code (#327), like every
             // other item error: an item is data, not a JSON-RPC error.
@@ -562,7 +573,7 @@ async fn dispatch_one(
                 // disabled, or now refuses writes reports that for itself,
                 // and one whose replacement does *not* share the exclusion is
                 // refused outright — running it would be an unlocked write.
-                let fresh = write::scoped_vault_by_id(&state, vault_id, config)?;
+                let fresh = write::scoped_vault_by_id(&state, access, vault_id, config)?;
                 if !fresh.shares_write_exclusion(&locked.vault) {
                     return Err(write::exclusion_lost_error(vault_id));
                 }
@@ -885,17 +896,17 @@ mod tests {
             write_enabled: true,
             max_attachment_bytes: 0,
             max_base64_bytes: 0,
-            bearer_token: None,
             allowed_origins: Vec::new(),
             rate_limits_enabled: true,
             public_url: None,
             request_origin: None,
             client_name: None,
         };
-        let advertised: Vec<String> = super::super::tools_list(&config)
-            .iter()
-            .map(|tool| tool["name"].as_str().expect("tool name").to_string())
-            .collect();
+        let advertised: Vec<String> =
+            super::super::tools_list(&config, &VaultAccess::to_everything())
+                .iter()
+                .map(|tool| tool["name"].as_str().expect("tool name").to_string())
+                .collect();
         for op in READ_OPS.iter().chain(WRITE_OPS.iter()) {
             assert!(
                 advertised.contains(&(*op).to_string()),

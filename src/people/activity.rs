@@ -9,6 +9,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use super::actor::PersonRef;
+use super::agent_keys::KeyVaults;
 use super::vault_access::Level;
 
 pub const ACTIVITY_FILE: &str = "activity.jsonl";
@@ -29,13 +30,17 @@ pub struct Entry {
     /// Which group it was about, or was done through.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<EntryGroup>,
-    /// What the person or group can do with that Vault from then on.
+    /// Which agent key it was about, by the name it had before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<EntryKey>,
+    /// What the person or group can do with that Vault from then on, or the
+    /// most the key can do.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub level: Option<Level>,
-    /// What they could do with it before.
+    /// What that was before.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub earlier_level: Option<Level>,
-    /// What that person or group is called from then on, at a rename.
+    /// What that person, group or key is called from then on, at a rename.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub new_name: Option<String>,
     pub way_in: &'static str,
@@ -111,29 +116,46 @@ pub enum Action {
     VaultSharingStopped,
     /// Someone gave up their own access to a Vault.
     VaultLeft,
+    /// Someone made a key for an agent of their own, or an admin for one of
+    /// somebody else.
+    KeyMade,
+    KeyChanged,
+    /// It stopped before any end date, also because its person was removed.
+    KeyCancelled,
+    /// It had ended by itself, and went off the list.
+    KeyCleared,
 }
 
-/// Who did something: a person, whoever ran a command on the server, or an
-/// agent with the shared MCP token.
+/// Who did something: a person, one of their agents, or whoever ran a command
+/// on the server.
 #[derive(Clone, Debug, Serialize)]
 #[serde(untagged)]
 pub enum EntryActor {
     Person(EntryPerson),
-    Server { server: bool },
-    SharedToken { shared_mcp_token: bool },
+    Agent {
+        #[serde(flatten)]
+        person: EntryPerson,
+        key: EntryKey,
+    },
+    Server {
+        server: bool,
+    },
 }
 
 impl EntryActor {
     pub const SERVER: Self = Self::Server { server: true };
-    pub const SHARED_TOKEN: Self = Self::SharedToken {
-        shared_mcp_token: true,
-    };
 
     fn name(&self) -> &str {
         match self {
-            Self::Person(person) => &person.sign_in_name,
+            Self::Person(person) | Self::Agent { person, .. } => &person.sign_in_name,
             Self::Server { .. } => "(the server)",
-            Self::SharedToken { .. } => "(an agent)",
+        }
+    }
+
+    fn key(&self) -> Option<&str> {
+        match self {
+            Self::Agent { key, .. } => Some(&key.name),
+            Self::Person(_) | Self::Server { .. } => None,
         }
     }
 }
@@ -156,6 +178,17 @@ pub struct EntryVault {
 pub struct EntryGroup {
     pub group_id: String,
     pub name: String,
+}
+
+/// An agent key, and what it reaches when the entry is about the key itself.
+#[derive(Clone, Debug, Serialize)]
+pub struct EntryKey {
+    pub key_id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vaults: Option<KeyVaults>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<String>,
 }
 
 impl From<&PersonRef> for EntryPerson {
@@ -241,13 +274,19 @@ pub fn log(entry: &Entry) {
         Action::VaultAccessChanged => "changed what a person or group can do with a Vault",
         Action::VaultSharingStopped => "stopped sharing a Vault",
         Action::VaultLeft => "left a Vault",
+        Action::KeyMade => "made an agent key",
+        Action::KeyChanged => "changed an agent key",
+        Action::KeyCancelled => "cancelled an agent key",
+        Action::KeyCleared => "took an ended agent key off the list",
     };
     tracing::info!(
         person = %entry.actor.name(),
+        by_key = entry.actor.key(),
         done_to = entry.person.as_ref().map(|person| person.sign_in_name.as_str()),
         group = entry.group.as_ref().map(|group| group.name.as_str()),
         new_name = entry.new_name.as_deref(),
         vault = entry.vault.as_ref().map(|vault| vault.name.as_deref().unwrap_or(&vault.vault_id)),
+        key = entry.key.as_ref().map(|key| key.name.as_str()),
         level = entry.level.map(tracing::field::debug),
         way_in = entry.way_in,
         address = entry.address.as_deref().unwrap_or("unknown"),

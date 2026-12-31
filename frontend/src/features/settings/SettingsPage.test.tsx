@@ -94,15 +94,6 @@ const settings = [
     kind: "switch",
   },
   {
-    key: "HATCHDOOR_MCP_BEARER_TOKEN",
-    value: null,
-    configured: false,
-    source: "default",
-    locked: null,
-    class: "instant",
-    kind: "secret",
-  },
-  {
     key: "HATCHDOOR_MCP_ALLOWED_ORIGINS",
     value: "http://localhost",
     source: "default",
@@ -225,6 +216,18 @@ function usageReport(enabled: boolean, lastSentAt: string | null = null) {
   };
 }
 
+/** An admin's own page, as far as this one asks. */
+const OWN_PAGE = {
+  sign_in_name: "nora",
+  admin: true,
+  other_admins: [],
+  proved_until: null,
+  sign_ins: [],
+  agent_keys: [],
+  agents: { connect: false, change_notes: false },
+  notices: [],
+};
+
 function mockPage(
   vaults = [vault("Field notes")],
   onPatch?: (updates: Record<string, string>) => void,
@@ -272,6 +275,7 @@ function mockPage(
       });
     if (url.includes("/recent?limit=1"))
       return json({ data: [{ mtime_ns: 0 }] });
+    if (url === "/api/v1/me") return json(OWN_PAGE);
     if (url === "/api/v1/people")
       return json({
         people: ["nora", "tomas"].map((name) => ({
@@ -429,7 +433,7 @@ describe("SettingsPage", () => {
       "author@example.test",
     );
     // The footer counts the rows the page renders: all sixteen, none hidden.
-    expect(screen.getByText(/16 editable here, 0 set in/)).toBeVisible();
+    expect(screen.getByText(/15 editable here, 0 set in/)).toBeVisible();
   });
 
   it("offers the sidebar's two switches in their own section, after Notes handling (#684)", async () => {
@@ -700,6 +704,57 @@ describe("SettingsPage", () => {
   });
 });
 
+describe("the two switches over every agent key", () => {
+  it("asks at once, with the code, and leaves Save alone", async () => {
+    const sent: unknown[] = [];
+    mockPage();
+    const base = mockedApiFetch.getMockImplementation()!;
+    mockedApiFetch.mockImplementation(async (input, init) => {
+      if (init?.method !== "PATCH") {
+        return base(input, init);
+      }
+      const body = JSON.parse(String(init.body)) as { proof?: string };
+      sent.push(body);
+      return body.proof === "123456"
+        ? base(input, init)
+        : new Response(
+            JSON.stringify({
+              code: "wrong_proof",
+              error: "That code isn't right.",
+            }),
+            { status: 403 },
+          );
+    });
+    renderSettingsPage({ path: "/settings?page=agents" });
+    const toggle = await screen.findByRole("button", {
+      name: "Let assistants connect (MCP)",
+    });
+    fireEvent.click(toggle);
+    const dialog = await findDialog("Let agents connect?");
+    expect(sent).toEqual([]);
+    const code = within(dialog).getByLabelText("The code from your phone");
+    const answer = () =>
+      fireEvent.click(within(dialog).getByRole("button", { name: "Let them" }));
+    fireEvent.change(code, { target: { value: "000000" } });
+    answer();
+    expect(await screen.findByText("That code isn't right.")).toBeVisible();
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.change(code, { target: { value: "123456" } });
+    answer();
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-pressed", "true"));
+    expect(sent.at(-1)).toEqual({
+      updates: { HATCHDOOR_MCP_ENABLED: "true" },
+      confirm: [],
+      proof: "123456",
+    });
+    expect(
+      screen.getByText("Agents can connect now, each with a key."),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+});
+
 describe("Settings page state after an action (#645)", () => {
   /** Layers extra routes over `mockPage`'s, which still answer everything
    * else. */
@@ -714,58 +769,6 @@ describe("Settings page state after an action (#645)", () => {
       return base(input, init);
     });
   }
-
-  const CANDIDATE = "candidate-password-that-was-never-saved-0001";
-
-  async function generateThenDiscard() {
-    fireEvent.click(
-      await screen.findByRole("button", { name: /Agent access/ }),
-    );
-    fireEvent.click(await screen.findByRole("button", { name: "Generate" }));
-    const field = screen.getByLabelText("MCP password");
-    await vi.waitFor(() => expect(field).toHaveValue(CANDIDATE));
-    // A candidate is an unsaved edit, not the saved password.
-    expect(
-      field.closest(".settings-row")!.querySelector('[aria-label="unsaved"]'),
-    ).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
-    return field;
-  }
-
-  it("clears a generated password on Discard when none is saved", async () => {
-    mockPage();
-    withRoutes({
-      "POST /api/settings/mcp-token/generate": () => json({ value: CANDIDATE }),
-    });
-    renderSettingsPage();
-
-    const field = await generateThenDiscard();
-
-    expect(field).toHaveValue("");
-  });
-
-  it("goes back to the masked saved password on Discard", async () => {
-    mockPage();
-    withRoutes({
-      "GET /api/settings": () =>
-        json({
-          settings: settings.map((item) =>
-            item.key === "HATCHDOOR_MCP_BEARER_TOKEN"
-              ? { ...item, configured: true }
-              : item,
-          ),
-          last_agent: null,
-          usage_report: usageReport(false),
-        }),
-      "POST /api/settings/mcp-token/generate": () => json({ value: CANDIDATE }),
-    });
-    renderSettingsPage();
-
-    const field = await generateThenDiscard();
-
-    expect(field).toHaveValue("••••••••••••••••");
-    expect(field).toHaveAttribute("readonly");
-  });
 
   it("keeps a typed Vault name through Pause, says it paused, and drops the notice on another Vault", async () => {
     mockPage([vault("Field notes"), vault("Archive", false)]);
@@ -1282,14 +1285,14 @@ describe("a refused Save and leave shows why (#881)", () => {
   it("shows a refusal that names no setting on the section it is on", async () => {
     const { router } = await open(
       "?page=agents",
-      refusal([{ key: null, message: "Set a password first." }]),
+      refusal([{ key: null, message: "Not both at once." }]),
     );
-    click("Let assistants connect (MCP)");
+    click("Limit how fast assistants work");
     click(/Layout/);
     await saveAndLeave(router);
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Set a password first.",
+      "Not both at once.",
     );
     expect(at(router)).toBe("/settings?page=layout");
   });
@@ -1298,8 +1301,8 @@ describe("a refused Save and leave shows why (#881)", () => {
     ["names a setting", refusedAddress, ADDRESS_WRONG],
     [
       "names no setting",
-      refusal([{ key: null, message: "Set a password first." }]),
-      "Set a password first.",
+      refusal([{ key: null, message: "Not both at once." }]),
+      "Not both at once.",
     ],
   ])(
     "leaves a Vault's unedited page for the section when the refusal %s",
@@ -1508,31 +1511,6 @@ describe("a refused Save and leave shows why (#881)", () => {
       expect(await screen.findByText(ADDRESS_WRONG)).toBeVisible();
       await questionGone();
       expect(at(router)).toBe("/settings?page=agents");
-    });
-
-    it("keeps a password generated meanwhile as a draft", async () => {
-      let answer: ((response: Response) => void) | undefined;
-      let generated: ((response: Response) => void) | undefined;
-      await open(
-        "?page=agents",
-        () => new Promise<Response>((resolve) => (answer = resolve)),
-      );
-      const usual = mockedApiFetch.getMockImplementation()!;
-      mockedApiFetch.mockImplementation((input, init) =>
-        String(input) === "/api/settings/mcp-token/generate"
-          ? new Promise<Response>((resolve) => (generated = resolve))
-          : usual(input, init),
-      );
-      await type("MCP password", "first");
-      click("Generate");
-      click("Save");
-      await waitFor(() => expect(answer).toBeDefined());
-      await act(async () => generated!(json({ value: "second" })));
-      await act(async () => answer!(json({ settings })));
-      expect(await screen.findByLabelText("MCP password")).toHaveValue(
-        "second",
-      );
-      expect(screen.getByText(/A new password is ready/)).toBeVisible();
     });
 
     it("takes no typing meanwhile, which that save would drop", async () => {

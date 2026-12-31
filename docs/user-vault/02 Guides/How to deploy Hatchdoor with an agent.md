@@ -29,8 +29,8 @@ Follow these whatever the user asks during the install:
 - **Never put Hatchdoor on the internet.** Do not open router ports, set up port forwarding, start a tunnel or edit a reverse proxy. If the user asks for access from outside the home, install on this computer or the home network anyway and point them to [[Install Hatchdoor with Docker Compose#Optional: expose Hatchdoor to your LAN]], which explains why and what to use instead.
 - **Never answer the model licence for the user.** Accepting Google's Gemma terms is their decision.
 - **Never install system software without a yes.** That includes Docker.
-- **Write secrets only where this page says:** the user's password, the key for their sign-in codes and your own sign-in in the temporary files of step 5, which step 7 deletes, and the MCP token in Hatchdoor's settings (through the API) and in your own MCP client configuration. Not in notes, `.env`, shell profiles, logs, other files or your own memory. One exception: a client that can read its token only from an environment variable cannot hold the MCP token in its configuration, so in that one case the command that creates the token prints it once and the hand-over shows it to the user once, as steps 6 and 7 describe.
-- **Never put MCP settings in `.env`.** A setting in `.env` is pinned: it can no longer be changed in Settings, so the user could not allow writes later. Set them through the HTTP API as shown.
+- **Write secrets only where this page says:** the user's password, the key for their sign-in codes and your own sign-in in the temporary files of step 5, which step 7 deletes, and your agent key in your own MCP client configuration. Not in notes, `.env`, shell profiles, logs, other files or your own memory. One exception: a client that can read its key only from an environment variable cannot hold it in its configuration, so in that one case the command that makes the key prints it once and the hand-over shows it to the user once, as steps 6 and 7 describe.
+- **Never put MCP settings in `.env`.** A setting in `.env` is pinned: it can no longer be changed in Settings, so the user could not switch agents off or on later. Set them through the HTTP API as shown.
 - **Never turn on the usage report without a yes.** Turn the usage report on only if the user answered yes to question 7, and only through the settings API. If the user answered no, or did not answer that question, do not touch the setting. Never write `HATCHDOOR_USAGE_REPORT_ENABLED` to `.env`: the user could then no longer switch it off in Settings.
 - **Never use demo mode** (`HATCHDOOR_DEMO_MODE`). It is for public read-only showcases and refuses to run with MCP.
 
@@ -64,7 +64,7 @@ Ask all of these in one message, so the user can answer in one go. Show the defa
 1. **Which computer should Hatchdoor run on?** This one (the default), or another computer on the home network that you can reach over SSH. For another one, ask for its SSH address, such as `alex@homeserver`.
 2. **Where are your notes?** Start empty (the default), an existing folder of Markdown notes on that computer (ask for its full path), or a Git repository (ask for its HTTPS address, and for a private one an access token that can read it). Say with that choice that notes from a Git repository start read-only in Hatchdoor, for the browser and for you alike, and that this can be changed afterwards in the Vault's settings.
 3. **Who should be able to open Hatchdoor?** Only the computer it runs on (the default), or every device on the home network. If the answer to question 1 is another computer, do not ask: it has to be the home network, or neither the user's browser nor you could reach it from here. Say so in the questions message.
-4. **May I change your notes, or only read them?** Read only is the default. Writes can be allowed later in Settings at any time. Notes from a Git repository start read-only whatever the answer; a yes takes effect once the user has switched that Vault to Two-way.
+4. **May I change your notes, or only read them?** Read only is the default. This can be changed later in Settings at any time. Notes from a Git repository start read-only whatever the answer; a yes takes effect once the user has switched that Vault to Two-way.
 5. **Which search model?** There is no default; the user must choose:
    - **Gemma**: searches in many languages and uses less memory, about 0.5 GB while indexing. Using it means accepting Google's Gemma terms, at https://ai.google.dev/gemma/terms.
    - **Nomic**: English only, uses about 1.3 GB while indexing, no terms to accept.
@@ -132,7 +132,7 @@ Do not add the user to the `docker` group; that is a change they did not ask for
 
 For another computer, run the commands in this step there, over SSH. API calls in step 5 run from wherever you are.
 
-Your tool may run each command in a new shell, where the variables and functions an earlier command set are gone. Keep the lines that set one in the same command as the lines that use it: `NOTES` in this step, `REV` and `MCP_TOKEN` in step 5, `SID` and `mcp` in step 6. `HD` and `JAR` are used all through steps 5 and 6, so set them again at the start of each command with the lines step 5 opens with. Apart from the two files those lines name, never write a password or a token to a temporary file to carry it from one command to the next.
+Your tool may run each command in a new shell, where the variables and functions an earlier command set are gone. Keep the lines that set one in the same command as the lines that use it: `NOTES` in this step, `six_digits`, `REV` and `AGENT_KEY` in step 5, `SID` and `mcp` in step 6. `HD` and `JAR` are used all through steps 5 and 6, so set them again at the start of each command with the lines step 5 opens with. Apart from the two files those lines name, never write a password or a key to a temporary file to carry it from one command to the next.
 
 Create the deployment folder:
 
@@ -309,21 +309,29 @@ curl -sf -X POST "$HD/api/model/accept-gemma" -b "$JAR"
 curl -sf -X POST "$HD/api/model/decline-gemma" -b "$JAR"
 ```
 
-**Turn on agent access** with its own token. Never use the user's password for it. Set `HATCHDOOR_MCP_WRITE_ENABLED` to `"true"` only if the answer to question 4 was yes. Set it that way for a Git repository too, although that Vault starts read-only: the setting then already matches the user's answer on the day they switch the Vault to Two-way. If your client can read its token only from an environment variable, skip this block for now: step 6 says when to run it.
+**Let agents connect, and make your own key.** An agent gets in with an agent key, which belongs to one person. Yours belongs to the user. Never use the user's password for it. Both steps ask for a fresh six-digit code: each code works once, and the setup used one, so the block waits 30 seconds first. It needs `six_digits` from the setup block above, in the same command.
+
+Set `KEY_LEVEL` to `read_write` only if the answer to question 4 was yes, and to `read` otherwise. Do the same for a Git repository, although that Vault starts read-only: the key then already matches the user's answer on the day they switch the Vault to Two-way. `KEY_NAME` is what the user sees in their list of keys, so name yourself and the computer you run on. If your client can read its key only from an environment variable, skip this block for now: step 6 says when to run it.
 
 ```bash
-MCP_TOKEN=$(openssl rand -hex 32)
-curl -sf -X PATCH "$HD/api/settings" \
+KEY_NAME='Claude Code on this computer'
+KEY_LEVEL=read
+sleep 30
+curl -sS --fail-with-body -X PATCH "$HD/api/settings" \
   -b "$JAR" \
   -H "Content-Type: application/json" \
-  -d '{"updates": {
-        "HATCHDOOR_MCP_ENABLED": "true",
-        "HATCHDOOR_MCP_WRITE_ENABLED": "false",
-        "HATCHDOOR_MCP_BEARER_TOKEN": "'"$MCP_TOKEN"'"
-      }}'
+  -d '{"updates": {"HATCHDOOR_MCP_ENABLED": "true"}, "proof": "'"$(six_digits)"'"}' >/dev/null &&
+AGENT_KEY=$(curl -sf -X POST "$HD/api/v1/me/agent-keys" \
+  -b "$JAR" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "'"$KEY_NAME"'", "level": "'"$KEY_LEVEL"'", "vaults": "every", "ends_at": null}' |
+  sed -n 's/.*"key":"\([^"]*\)".*/\1/p') &&
+[ -n "$AGENT_KEY" ] && echo "The key is made."
 ```
 
-The MCP token exists only in the `MCP_TOKEN` variable until your client configuration holds it. If your variables do not last between commands, save it there in this same command, once the `curl` has succeeded: for Claude Code, that is the `claude mcp add` line from step 6. When you need the token again, read it from that configuration into a variable. Do not use a command that prints it, such as `claude mcp get`. The one command that may print it is the last one of step 6, for a client that reads its token only from an environment variable.
+If it does not end with `The key is made.`, the answer above says why. On `wrong_proof`, wait 30 seconds and run the block again.
+
+The key exists only in the `AGENT_KEY` variable until your client configuration holds it, and Hatchdoor cannot show it again. If your variables do not last between commands, save it there in this same command, right after it was made: for Claude Code, that is the `claude mcp add` line from step 6. When you need the key again, read it from that configuration into a variable. Do not use a command that prints it, such as `claude mcp get`. The one command that may print it is the last one of step 6, for a client that reads its key only from an environment variable.
 
 **Turn on the usage report, only on a yes.** Run this only if the user answered yes to question 7. On a no, or when that question went unanswered, skip it and send nothing: the setting is off already. This is the only way you may turn the report on. Do not add the variable to `.env`.
 
@@ -390,26 +398,26 @@ The Vault should show `"search": "ready"`. `"local_content": "read_write"` means
 
 ## 6. Connect yourself and prove it works
 
-Add Hatchdoor to your own MCP client configuration as a Streamable HTTP server at `$HD/mcp`, with the header `Authorization: Bearer <MCP token>`. Write the token into the client's own configuration, nowhere else. Claude Code, for example:
+Add Hatchdoor to your own MCP client configuration as a Streamable HTTP server at `$HD/mcp`, with the header `Authorization: Bearer <agent key>`. Write the key into the client's own configuration, nowhere else. Claude Code, for example:
 
 ```bash
 claude mcp add --transport http --scope user hatchdoor "$HD/mcp" \
-  --header "Authorization: Bearer $MCP_TOKEN"
+  --header "Authorization: Bearer $AGENT_KEY"
 ```
 
-[[Connect your agent#Configure your MCP client]] lists the configuration for Codex, OpenClaw and Hermes. Where it uses an environment variable, put the token straight into the configuration file instead. If your client can read its token only from an environment variable, follow [[#A client that reads its token only from an environment variable]] below instead of the rest of this step.
+[[Connect your agent#Configure your MCP client]] lists the configuration for Codex, OpenClaw and Hermes. Where it uses an environment variable, put the key straight into the configuration file instead. If your client can read its key only from an environment variable, follow [[#A client that reads its key only from an environment variable]] below instead of the rest of this step.
 
 Then prove it works. If your client loads new servers straight away, call the tools from it. Otherwise call them over HTTP, as below. Put your own client in `clientInfo`. `name` is the name your client itself sends when it connects: `claude-code` for Claude Code, `codex-mcp-client` for Codex, `cursor-vscode` for Cursor, `openclaw` for OpenClaw, `hermes` for Hermes. Hatchdoor tells agents apart by it, so if you are none of these and do not know yours, use your product's name in lower case. `title` is what Settings shows as the connected agent.
 
 ```bash
 SID=$(curl -s -D - -o /dev/null "$HD/mcp" \
-  -H "Authorization: Bearer $MCP_TOKEN" \
+  -H "Authorization: Bearer $AGENT_KEY" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"claude-code","title":"Claude Code","version":"1"}}}' \
   | tr -d '\r' | sed -n 's/^[Mm]cp-[Ss]ession-[Ii]d: //p')
 mcp() {
-  curl -s "$HD/mcp" -H "Authorization: Bearer $MCP_TOKEN" -H "Mcp-Session-Id: $SID" \
+  curl -s "$HD/mcp" -H "Authorization: Bearer $AGENT_KEY" -H "Mcp-Session-Id: $SID" \
     -H "Content-Type: application/json" \
     -H "Accept: application/json, text/event-stream" -d "$1"
 }
@@ -428,26 +436,26 @@ mcp '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_note
 
 If either fails, [[How to troubleshoot common problems#An agent can't connect over MCP]] matches the error to its cause.
 
-### A client that reads its token only from an environment variable
+### A client that reads its key only from an environment variable
 
-Such a client has nowhere allowed to keep the MCP token: not its configuration, and you must not set the variable yourself, in a shell profile or anywhere else. So do not create the token until the very end, and hand it to the user the moment it exists.
+Such a client has nowhere allowed to keep the key: not its configuration, and you must not set the variable yourself, in a shell profile or anywhere else. So do not make the key until the very end, and hand it to the user the moment it exists.
 
-1. In step 5, skip the **Turn on agent access** block. Do everything else, and note the Vault's `vault_id` from the Vault list. Until the command in item 3 of this list runs, no MCP token exists and agent access stays off.
-2. Add Hatchdoor to your client configuration with the name of the variable in place of the token, the way [[Connect your agent#Configure your MCP client]] shows for your client. Do not set the variable.
+1. In step 5, skip the block that lets agents connect and makes the key. Do everything else, and note the Vault's `vault_id` from the Vault list. Until the command in item 3 of this list runs, no key exists and agents cannot connect.
+2. Add Hatchdoor to your client configuration with the name of the variable in place of the key, the way [[Connect your agent#Configure your MCP client]] shows for your client. Do not set the variable.
 3. As your last action before the hand-over, run **one command** made of these parts, in this order:
-   - the lines that set `HD` and `JAR`, from the start of step 5;
-   - the **Turn on agent access** block from step 5, with `>/dev/null || exit 1` added to the end of its `curl`, so that nothing after it runs, and no token is printed, when the settings call fails;
+   - the lines that set `HD`, `KEY_FILE` and `JAR`, from the start of step 5, and `six_digits` from its setup block;
+   - the skipped block from step 5, with `|| exit 1` added to the end of its last line, so that nothing after it runs when no key was made;
    - the proof above: its whole first code block (the `SID` and `mcp` lines, `notifications/initialized` and `list_vaults`), then the `search_notes` call with the `vault_id` you noted;
-   - a last line that prints the token: `printf 'MCP token: %s\n' "$MCP_TOKEN"`.
-4. Check the two answers of the proof in that command's output. Copy the token from its last line into the hand-over message and nowhere else.
+   - a last line that prints the key: `printf 'Agent key: %s\n' "$AGENT_KEY"`.
+4. Check the two answers of the proof in that command's output. Copy the key from its last line into the hand-over message and nowhere else.
 
-The command is the only place the token is created, and it needs no temporary file and no variable that outlives it. If the proof fails, fix the cause and run the whole command again: it makes a new token that replaces the old one.
+The command is the only place the key is made, and it needs no temporary file and no variable that outlives it. If the proof fails, fix the cause and run the whole command again. That makes another key, so cancel the earlier one: `curl -sf "$HD/api/v1/me" -b "$JAR"` lists the user's keys with their `id` under `agent_keys`, and `curl -sf -X DELETE "$HD/api/v1/me/agent-keys/<id>" -b "$JAR"` cancels one.
 
-In the hand-over, replace the MCP token line under "Where your secrets live" with the lines step 7 gives for this case.
+In the hand-over, replace the lines about your agent key under "Where your secrets live" with the ones step 7 gives for this case.
 
 ## 7. Hand over
 
-End with one message that contains exactly this, filled in. It is the only place a password or a token is ever shown to the user, and this message is that place. Read the password with `cat "$PASSWORD_FILE"` and the key with `cat "$KEY_FILE"`, and put them on the `Password:` and `Key:` lines. Do not send the user to the files for them. In the same command, end your own sign-in and delete the temporary files:
+End with one message that contains exactly this, filled in. It is the only place a password or a key is ever shown to the user, and this message is that place. Read the password with `cat "$PASSWORD_FILE"` and the key with `cat "$KEY_FILE"`, and put them on the `Password:` and `Key:` lines. Do not send the user to the files for them. In the same command, end your own sign-in and delete the temporary files:
 
 ```bash
 curl -s -b "$JAR" -X POST "$HD/api/v1/sign-out"
@@ -479,11 +487,12 @@ Where your secrets live:
   without it nobody can sign in, and let nobody else read it.
 - Vaults you or others start in Hatchdoor, or download from Git, are in
   <deployment folder>/people. Those are notes, so back that folder up too.
-- The MCP token, the separate password I use, is in Hatchdoor's own settings
-  (Settings > Agent access (MCP)) and in my MCP configuration.
+- My agent key, which I get in with, is in my MCP configuration. Hatchdoor does not
+  show it again. You can change or cancel it, or make one for another agent, under
+  Settings > Your sign-in and agent keys > Agent keys.
 
 I can <only read your notes | read and change your notes>.
-To let me change notes later: Settings > Agent access (MCP) > Let assistants change notes.
+To change that later: Settings > Your sign-in and agent keys > Agent keys > <name of the key>.
 
 Usage report: <on, as you chose | off, as you chose | off, because you did not answer that question>.
 To change it: Settings > Usage report.
@@ -501,41 +510,43 @@ On Windows, a home-network address does not open from another device until the u
   above opens on this computer only.
 ```
 
-If the Vault list in step 5 showed `"local_content": "read_only"`, the two lines about changing notes would mislead: allowing changes in Settings is not enough when Hatchdoor cannot write to the folder. Replace them with these, ending the last line the way the answer to question 4 went:
+If the Vault list in step 5 showed `"local_content": "read_only"`, the two lines about changing notes would mislead: letting your key change notes is not enough when Hatchdoor cannot write to the folder. Replace them with these, ending the last line the way the answer to question 4 went:
 
 ```text
 Hatchdoor can search and show your notes, but it cannot write to <notes folder>.
 So for now notes cannot be changed in the browser or by me.
 To edit notes in the browser: give user 65532 write access to that folder. See
 Help > How to troubleshoot common problems > Permission denied reading or writing the Vault.
-For me to change notes as well: Settings > Agent access (MCP) > Let assistants change notes
-must also be on. <It is off, as you asked. | It is already on, as you asked.>
+For me to change notes as well: my key under Settings > Your sign-in and agent keys >
+Agent keys must also say Read and write. <It says Read, as you asked. | It already does,
+as you asked.>
 ```
 
-If the Vault you created in step 5 was a Git repository, the two lines about changing notes would mislead too: Hatchdoor only reads from the repository, so the Settings switch is not enough. Replace them with these, ending the last line the way the answer to question 4 went:
+If the Vault you created in step 5 was a Git repository, the two lines about changing notes would mislead too: Hatchdoor only reads from the repository, so letting your key change notes is not enough. Replace them with these, ending the last line the way the answer to question 4 went:
 
 ```text
 Your notes come from your Git repository, and Hatchdoor only reads from it.
 So for now notes cannot be changed in the browser or by me.
-Turning on "Let assistants change notes" is not enough to change that.
+Letting my key change notes is not enough to change that.
 To change notes in Hatchdoor: open the Vault in Settings, switch it to Two-way
 and give it an access token that can push to the repository. See
 Help > How to set up a Git-backed Vault.
-For me to change notes as well: Settings > Agent access (MCP) > Let assistants change notes
-must also be on. <It is off, as you asked. | It is already on, as you asked.>
+For me to change notes as well: my key under Settings > Your sign-in and agent keys >
+Agent keys must also say Read and write. <It says Read, as you asked. | It already does,
+as you asked.>
 ```
 
-If your client reads its token only from an environment variable, replace the MCP token line under "Where your secrets live" with these, and say which file or screen the variable goes in for the user's system:
+If your client reads its key only from an environment variable, replace the lines about your agent key under "Where your secrets live" with these, and say which file or screen the variable goes in for the user's system:
 
 ```text
-- The MCP token, the separate password I use, is in Hatchdoor's own settings
-  (Settings > Agent access (MCP)). I cannot store it myself, so you have to:
-  MCP token:   <the MCP token>
-  Copy it now: like the password, I won't show it again.
+- My agent key, which I get in with. I cannot store it myself, so you have to:
+  Agent key:   <the agent key>
+  Copy it now: like the password, I won't show it again, and neither will Hatchdoor.
   Set it as the variable <variable name> in <where to set it>, then restart me.
+  You can change or cancel it under Settings > Your sign-in and agent keys > Agent keys.
 ```
 
-These replacements combine: a Git Vault set up by a client that reads its token from an environment variable gets both.
+These replacements combine: a Git Vault set up by a client that reads its key from an environment variable gets both.
 
 For a private Git repository, add that its access token is stored in Hatchdoor's Vault list, in `data/state` of the deployment folder, and can be replaced in the Vault's settings. Add one line for anything you could not finish, such as a notes folder Hatchdoor cannot read.
 

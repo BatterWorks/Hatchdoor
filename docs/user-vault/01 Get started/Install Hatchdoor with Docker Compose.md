@@ -175,7 +175,7 @@ By default only the computer running Hatchdoor can open it. If an agent or brows
 Do not change `HOST: 0.0.0.0`. After saving the file, run `docker compose up -d` and open `http://<address-of-the-hatchdoor-computer>:42824` from the other device.
 
 > [!warning]
-> This lets every device on your network reach Hatchdoor, protected by your password and the MCP password. Use it only on a network you trust. Never put Hatchdoor directly on the internet. If you need to reach it from outside, put it behind a service that adds its own sign-in and encryption, such as a VPN.
+> This lets every device on your network reach Hatchdoor, protected by your sign-in and your agent keys. Use it only on a network you trust. Never put Hatchdoor directly on the internet. If you need to reach it from outside, put it behind a service that adds its own sign-in and encryption, such as a VPN.
 
 ## Using Podman instead of Docker
 
@@ -189,7 +189,7 @@ In step 3, rootless Podman needs `podman unshare chown -R 65532:65532 data model
 
 It may still break, and it can carry unfinished features. A nightly may also store its Vault list or its settings in a way an older release cannot read, so make a backup before you switch.
 
-Nightlies already sign people in the way Hatchdoor 3.0 will, with a name, a password and a code from an authenticator app, and ignore the web token. An install that comes from 2.x opens on a page that says it isn't set up yet, and you set it up with its [[#Open the setup link|setup link]]. Leave the `HATCHDOOR_WEB_BEARER_TOKEN` line in `.env`, because 2.x needs it if you go back.
+Nightlies already sign people in the way Hatchdoor 3.0 will, with a name, a password and a code from an authenticator app, and ignore the web token. An install that comes from 2.x opens on a page that says it isn't set up yet, and you set it up with its [[#Open the setup link|setup link]]. Your agents each need [[Connect your agent|an agent key]], because the MCP password of 2.x already opens nothing in a nightly: the 30 days in which it goes on working come with 3.0 itself. Leave the `HATCHDOOR_WEB_BEARER_TOKEN` and `HATCHDOOR_MCP_BEARER_TOKEN` lines in `.env`, because 2.x needs them if you go back.
 
 The commands below use the default folders. If you set `HOST_STATE_PATH` or `HOST_CACHE_PATH`, use those folders in place of `data/state` and `data/cache`, and if you set `HATCHDOOR_SETTINGS_FILE`, use that file in place of `data/cache/settings.json`. With rootless Podman, use `podman unshare cp` and `podman unshare mv` in place of `sudo cp` and `sudo mv`.
 

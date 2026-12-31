@@ -1,6 +1,6 @@
 // What the live-acceptance helpers share (#616): where the dev server
 // listens, how a setting is read the way the backend reads it, and how a
-// token is kept out of anything a helper prints.
+// secret is kept out of anything a helper prints.
 //
 // The helpers are `just mcp-call` (`mcp-call.mjs`), `just dev-note`
 // (`dev-note.mjs`), `just dev-wait` (`dev-wait.mjs`) and the signed-in
@@ -20,8 +20,6 @@ export const BACKEND_PORT = 24824;
 export const FRONTEND_PORT = 5173;
 
 export const DEV_DIR = path.join(ROOT, ".dev");
-
-export const MCP_TOKEN_SETTING = "HATCHDOOR_MCP_BEARER_TOKEN";
 
 // One setting: the environment first, then a `KEY=value` file (`.env` unless
 // another is named), as the backend finds it. Empty when neither has it.
@@ -77,7 +75,7 @@ export function scrubbed(text, secrets) {
       encodeURIComponent(secret),
       Buffer.from(secret).toString("base64"),
     ])) {
-      clean = clean.replaceAll(form, "[token]");
+      clean = clean.replaceAll(form, "[secret]");
     }
   }
   return clean;

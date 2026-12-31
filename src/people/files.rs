@@ -1,6 +1,7 @@
-//! The people files: `people.json`, `sign-ins.json` and `vault-access.json` in
-//! the state folder (ADR-61). Each is replaced whole in one step. Damage is never repaired
-//! here: a file that cannot be read lets nobody in and stays as it is.
+//! The people files: `people.json`, `sign-ins.json`, `vault-access.json` and
+//! `agent-keys.json` in the state folder (ADR-61). Each is replaced whole in one
+//! step. Damage is never repaired here: a file that cannot be read lets nobody
+//! in and stays as it is.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ use std::time::SystemTime;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use super::agent_keys::{KeyOnFile, NoticedKey};
 use super::authenticator::Authenticator;
 use super::getting_back_in::AdminLink;
 use super::groups::GroupOnFile;
@@ -21,6 +23,9 @@ pub const SIGN_INS_FILE: &str = "sign-ins.json";
 /// Who owns each Vault and whom it is shared with. Not in the Vault list, which
 /// 2.x has to go on reading.
 pub const VAULT_ACCESS_FILE: &str = "vault-access.json";
+/// Apart from the people, because the moment of a key's last use is saved in it
+/// up to once a minute.
+pub const AGENT_KEYS_FILE: &str = "agent-keys.json";
 
 /// The on-disk shape this build writes and understands.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -79,7 +84,7 @@ pub struct KnownDevice {
     pub last_signed_in_at: String,
 }
 
-/// Something that happened to how a person gets in, for "Since you were last
+/// Something that happened to how a person or their agents get in, for "Since you were last
 /// here".
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Notice {
@@ -95,6 +100,9 @@ pub struct Notice {
     /// Devices nobody vouched for that answered it, for themselves alone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answered_on: Vec<String>,
+    /// The agent key it is about, as it was then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<NoticedKey>,
     #[serde(flatten)]
     pub from: CameFrom,
 }
@@ -114,6 +122,9 @@ pub enum NoticeOf {
     PasswordReset,
     /// The same with a link the command on the server made.
     PasswordResetFromServer,
+    KeyMade,
+    KeyChanged,
+    KeyCancelled,
 }
 
 /// Where a request came from and how it described itself.
@@ -221,6 +232,7 @@ pub struct Records {
     pub groups: Vec<GroupOnFile>,
     pub sign_ins: Vec<SignIn>,
     pub(super) vaults: Vec<VaultOnFile>,
+    pub keys: Vec<KeyOnFile>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -245,6 +257,12 @@ struct VaultAccessFile {
     vaults: Vec<VaultOnFile>,
 }
 
+#[derive(Serialize, Deserialize)]
+struct AgentKeysFile {
+    schema_version: u32,
+    keys: Vec<KeyOnFile>,
+}
+
 /// What the state folder holds about people.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Loaded {
@@ -264,6 +282,10 @@ pub fn load(state_dir: &Path) -> Loaded {
         Ok(file) => file.map(|file| file.vaults).unwrap_or_default(),
         Err(damage) => return Loaded::Damaged(damage),
     };
+    let keys = match read::<AgentKeysFile>(&state_dir.join(AGENT_KEYS_FILE)) {
+        Ok(file) => file.map(|file| file.keys).unwrap_or_default(),
+        Err(damage) => return Loaded::Damaged(damage),
+    };
     match (people, sign_ins) {
         (Ok(None), Ok(None)) => Loaded::Missing,
         (Ok(Some(people)), Ok(Some(sign_ins))) => Loaded::Usable(Records {
@@ -271,6 +293,7 @@ pub fn load(state_dir: &Path) -> Loaded {
             groups: people.groups,
             sign_ins: sign_ins.sign_ins,
             vaults,
+            keys,
         }),
         (Err(damage), _) | (_, Err(damage)) => Loaded::Damaged(damage),
         // Nobody is on file, so there is no sign-in to miss: a first start that
@@ -358,6 +381,17 @@ pub(super) fn write_vaults(state_dir: &Path, vaults: &[VaultOnFile]) -> Result<(
         &VaultAccessFile {
             schema_version: SCHEMA_VERSION,
             vaults: vaults.to_vec(),
+        },
+        None,
+    )
+}
+
+pub fn write_keys(state_dir: &Path, keys: &[KeyOnFile]) -> Result<(), String> {
+    write_json(
+        &state_dir.join(AGENT_KEYS_FILE),
+        &AgentKeysFile {
+            schema_version: SCHEMA_VERSION,
+            keys: keys.to_vec(),
         },
         None,
     )

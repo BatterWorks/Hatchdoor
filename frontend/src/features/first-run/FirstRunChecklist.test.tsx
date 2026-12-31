@@ -7,6 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { apiFetch } from "../../api/api";
@@ -32,7 +33,6 @@ function json(body: unknown, status = 200): Response {
 function settings({
   mcp = false,
   writes = false,
-  token = false,
   update = false,
   usage = false,
   usageLocked = null as null | "environment",
@@ -40,19 +40,16 @@ function settings({
 } = {}) {
   return {
     settings: [
-      { key: "HATCHDOOR_MCP_ENABLED", value: String(mcp), locked: null },
+      {
+        key: "HATCHDOOR_MCP_ENABLED",
+        value: String(mcp),
+        locked: null as string | null,
+      },
       {
         key: "HATCHDOOR_MCP_WRITE_ENABLED",
         value: String(writes),
         locked: null,
       },
-      {
-        key: "HATCHDOOR_MCP_BEARER_TOKEN",
-        value: null,
-        configured: token,
-        locked: null,
-      },
-      { key: "HATCHDOOR_PUBLIC_URL", value: "", locked: null },
       {
         key: "HATCHDOOR_UPDATE_CHECK_ENABLED",
         value: String(update),
@@ -68,6 +65,13 @@ function settings({
   };
 }
 
+const OWN_PAGE = {
+  sign_in_name: "nora",
+  proved_until: null,
+  agent_keys: [],
+  notices: [],
+};
+
 /** Routes `METHOD path` to a body; a function sees the request body. */
 function serve(routes: Record<string, unknown | ((body: unknown) => unknown)>) {
   mockedApiFetch.mockImplementation(async (input, init) => {
@@ -76,6 +80,7 @@ function serve(routes: Record<string, unknown | ((body: unknown) => unknown)>) {
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     calls.push({ path, method, body });
     const route = routes[`${method} ${path}`];
+    if (route === undefined && path === "/api/v1/me") return json(OWN_PAGE);
     if (route === undefined) return json({}, 404);
     return json(typeof route === "function" ? route(body) : route);
   });
@@ -87,7 +92,11 @@ function renderChecklist(vaults: VaultSummary[] = []) {
     onAddGitVault: vi.fn(),
     onOpenSearch: vi.fn(),
   };
-  render(<FirstRunChecklist vaults={vaults} {...props} />);
+  render(
+    <MemoryRouter>
+      <FirstRunChecklist vaults={vaults} {...props} />
+    </MemoryRouter>,
+  );
   return props;
 }
 
@@ -253,44 +262,136 @@ describe("FirstRunChecklist", () => {
     expect(step("Connect your agent")).toHaveAttribute("data-state", "open");
   });
 
-  it("connects an agent read-only and shows a filled-in config per client", async () => {
+  /** Fill in the form of the connect step and send it. */
+  async function connect(name: string, code: string) {
+    fireEvent.change(await screen.findByLabelText("Name of the key"), {
+      target: { value: name },
+    });
+    fireEvent.change(screen.getByLabelText("The code from your phone"), {
+      target: { value: code },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Connect an agent" }));
+  }
+  const block = () => document.querySelector(".key-block")!.textContent!;
+
+  it("connects an agent that reads, and shows what to paste into each app", async () => {
     serve({
       "GET /api/settings": settings(),
-      "POST /api/settings/mcp-token/generate": { value: "new-secret" },
-      "PATCH /api/settings": settings({ mcp: true, token: true }),
+      "PATCH /api/settings": settings({ mcp: true }),
+      "POST /api/v1/me/agent-keys": {
+        id: "k1",
+        key: "hdk-new",
+        address: "https://notes.example.com/mcp",
+      },
     });
     renderChecklist([healthyVault("Recipes")]);
 
+    // It says what is missing before it asks anything of the server.
     fireEvent.click(
       await screen.findByRole("button", { name: "Connect an agent" }),
     );
+    expect(screen.getByText(/Give the key a name/)).toBeVisible();
+    await connect("Codex on the desktop", "123456");
     await screen.findByText("Copy this now.");
 
-    const patch = calls.find((call) => call.method === "PATCH");
-    expect(patch?.body).toEqual({
-      updates: {
-        HATCHDOOR_MCP_ENABLED: "true",
-        HATCHDOOR_MCP_WRITE_ENABLED: "false",
-        HATCHDOOR_MCP_BEARER_TOKEN: "new-secret",
-      },
-      confirm: [],
-    });
-    const code = () => document.querySelector(".first-run-code")!.textContent!;
-    expect(code()).toContain("claude mcp add");
-    expect(code()).toContain(`${window.location.origin}/mcp`);
-    expect(code()).toContain("Bearer new-secret");
+    const sent = calls.filter((call) => call.method !== "GET");
+    expect(sent.map(({ path, body }) => [path, body])).toEqual([
+      [
+        "/api/settings",
+        {
+          updates: { HATCHDOOR_MCP_ENABLED: "true" },
+          confirm: [],
+          proof: "123456",
+        },
+      ],
+      [
+        "/api/v1/me/agent-keys",
+        {
+          name: "Codex on the desktop",
+          level: "read",
+          vaults: "every",
+          ends_at: null,
+        },
+      ],
+    ]);
+    expect(block()).toContain("claude mcp add");
     for (const [label, marker] of [
       ["Codex", "[mcp_servers.hatchdoor]"],
       ["OpenClaw", '"streamable-http"'],
       ["Hermes", "mcp_servers:"],
-      ["Other", "Address"],
+      ["Another app", "Address"],
     ]) {
       fireEvent.click(screen.getByRole("button", { name: label }));
-      expect(code()).toContain(marker);
-      expect(code()).toContain("Bearer new-secret");
+      expect(block()).toContain(marker);
+      expect(block()).toContain("Bearer hdk-new");
+      expect(block()).toContain("https://notes.example.com/mcp");
     }
     expect(screen.getByText(/Waiting for your agent to connect/)).toBeVisible();
-    expect(screen.getByText(/Your agent starts read-only/)).toBeVisible();
+    expect(
+      screen.getByText(/can search and read, but not create/),
+    ).toBeVisible();
+  });
+
+  it("keeps a new key on the page until its own agent uses it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const lastAgent = { name: "Hermes", connected_at: "2026-12-01T10:00:00Z" };
+    let used: string | null = null;
+    let mcp = false;
+    serve({
+      "GET /api/settings": () => settings({ mcp, lastAgent }),
+      "PATCH /api/settings": () => {
+        mcp = true;
+        return settings({ mcp, lastAgent });
+      },
+      "POST /api/v1/me/agent-keys": {
+        id: "k1",
+        key: "hdk-new",
+        address: null,
+      },
+      "GET /api/v1/me": () => ({
+        ...OWN_PAGE,
+        agent_keys: [{ id: "k1", last_used_at: used }],
+      }),
+    });
+    renderChecklist([healthyVault("Recipes")]);
+    await connect("Codex", "123456");
+    await screen.findByText("Copy this now.");
+    const poll = () => act(() => vi.advanceTimersByTimeAsync(5_000));
+
+    // Another agent was here before, or comes first.
+    await poll();
+    expect(block()).toContain("hdk-new");
+
+    used = "2026-12-31T10:00:00Z";
+    await poll();
+    await waitFor(() =>
+      expect(step("Connect your agent")).toHaveAttribute("data-state", "done"),
+    );
+  });
+
+  it("says a wrong code at the code, and shows no key", async () => {
+    serve({ "GET /api/settings": settings() });
+    const usual = mockedApiFetch.getMockImplementation()!;
+    mockedApiFetch.mockImplementation(async (input, init) =>
+      init?.method === "PATCH"
+        ? json({ code: "wrong_proof", error: "That code isn't right." }, 403)
+        : usual(input, init),
+    );
+    renderChecklist([healthyVault("Recipes")]);
+    await connect("Codex", "000000");
+    expect(await screen.findByText("That code isn't right.")).toBeVisible();
+    expect(screen.queryByText("Copy this now.")).toBeNull();
+  });
+
+  it("offers no key while the configuration file keeps agents out", async () => {
+    const off = settings();
+    off.settings[0].locked = "environment";
+    serve({ "GET /api/settings": off });
+    renderChecklist([healthyVault("Recipes")]);
+    expect(await screen.findByText(/Agents can't connect/)).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Connect an agent" }),
+    ).toBeNull();
   });
 
   it("ticks itself when the agent connects, naming it and when", async () => {
@@ -300,7 +401,6 @@ describe("FirstRunChecklist", () => {
       "GET /api/settings": () =>
         settings({
           mcp: true,
-          token: true,
           lastAgent: connected
             ? {
                 name: "Claude Code",
@@ -310,7 +410,7 @@ describe("FirstRunChecklist", () => {
         }),
     });
     renderChecklist([healthyVault("Recipes")]);
-    await screen.findByText(/Waiting for your agent to connect/);
+    await screen.findByText(/Agents may connect to this server already/);
 
     connected = true;
     await act(async () => {
@@ -325,30 +425,6 @@ describe("FirstRunChecklist", () => {
     expect(
       within(step("Connect your agent")).getByText(/connected 2 minutes ago/),
     ).toBeVisible();
-  });
-
-  it("offers a new password when the old one can no longer be shown", async () => {
-    serve({
-      "GET /api/settings": settings({ mcp: true, token: true }),
-      "POST /api/settings/mcp-token/generate": { value: "second" },
-      "PATCH /api/settings": settings({ mcp: true, token: true }),
-    });
-    renderChecklist([healthyVault("Recipes")]);
-    expect(
-      await screen.findByText(/The password was shown once/),
-    ).toBeVisible();
-    expect(document.querySelector(".first-run-code")!.textContent).toContain(
-      "<your MCP password>",
-    );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Make a new password" }),
-    );
-    await screen.findByText("Copy this now.");
-    const patch = calls.find((call) => call.method === "PATCH");
-    expect(patch?.body).toEqual({
-      updates: { HATCHDOOR_MCP_BEARER_TOKEN: "second" },
-      confirm: [],
-    });
   });
 
   it("ticks the search step from a search that found something in this browser", async () => {
@@ -370,7 +446,6 @@ describe("FirstRunChecklist", () => {
     serve({
       "GET /api/settings": settings({
         mcp: true,
-        token: true,
         lastAgent: { name: "Codex", connected_at: new Date().toISOString() },
       }),
     });

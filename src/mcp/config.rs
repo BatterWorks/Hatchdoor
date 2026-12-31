@@ -12,7 +12,7 @@ pub fn is_supported_protocol_version(version: &str) -> bool {
 /// Instructions served to a client that connects before first-run model setup
 /// has finished. The full catalogue is advertised throughout; only vault
 /// content tools are gated on readiness (see `tools::handle_tools_call`).
-pub const SETUP_INSTRUCTIONS: &str = "Hatchdoor needs first-run search-model setup before vault tools can be used. Call get_model_setup_status, then either accept_gemma_terms for the multilingual default or decline_gemma_terms to use the English-only Nomic fallback. Acceptance stays local and does not change ownership of vault data. Hatchdoor's own manual stays readable meanwhile: search_docs finds pages and read_docs reads one, or lists them all when called with no page. For what changed in this version, read the docs page What's new: read_docs with page whats-new.";
+pub const SETUP_INSTRUCTIONS: &str = "Hatchdoor needs a search model before its Vault tools can be used, and an admin chooses it in the web app: tell the person you work for. get_model_setup_status shows the choice and how far it is. Hatchdoor's own manual stays readable meanwhile: search_docs finds pages and read_docs reads one, or lists them all when called with no page. For what changed in this version, read the docs page What's new: read_docs with page whats-new.";
 
 /// Opens the normal instructions while a model already chosen downloads or,
 /// after every restart, is checked and loaded. A client reads the instructions
@@ -71,7 +71,6 @@ pub struct McpConfig {
     pub max_attachment_bytes: u64,
     /// Cap for the base64 MCP tool, on decoded bytes.
     pub max_base64_bytes: u64,
-    pub bearer_token: Option<String>,
     pub allowed_origins: Vec<String>,
     /// Layered resource protection (#171): tool quota and concurrency caps.
     /// Explicitly disableable for deployments behind their own gateway.
@@ -102,11 +101,6 @@ impl McpConfig {
         let max_attachment_bytes =
             parse_attachment_limit(snapshot, "HATCHDOOR_MAX_ATTACHMENT_BYTES")?;
         let max_base64_bytes = parse_attachment_limit(snapshot, "HATCHDOOR_MCP_MAX_BASE64_BYTES")?;
-        let bearer_token = snapshot
-            .required("HATCHDOOR_MCP_BEARER_TOKEN")?
-            .trim()
-            .to_string();
-        let bearer_token = (!bearer_token.is_empty()).then_some(bearer_token);
         let rate_limits_enabled = crate::runtime_config::is_truthy(
             snapshot.required("HATCHDOOR_MCP_RATE_LIMITS_ENABLED")?,
         );
@@ -125,7 +119,6 @@ impl McpConfig {
             write_enabled,
             max_attachment_bytes,
             max_base64_bytes,
-            bearer_token,
             allowed_origins,
             rate_limits_enabled,
             public_url,
@@ -142,7 +135,6 @@ impl McpConfig {
             write_enabled: false,
             max_attachment_bytes: DEFAULT_MAX_ATTACHMENT_BYTES,
             max_base64_bytes: DEFAULT_MAX_BASE64_BYTES,
-            bearer_token: None,
             allowed_origins: Vec::new(),
             rate_limits_enabled: true,
             public_url: None,
@@ -158,20 +150,6 @@ impl McpConfig {
         self.public_url
             .as_deref()
             .or(self.request_origin.as_deref())
-    }
-
-    pub fn validate(&self) -> Result<(), String> {
-        // Read-only MCP still exposes the entire vault (get_tree/get_note/
-        // search_notes/...) with no other credential, and /mcp bypasses the web
-        // auth layer, so require a token whenever MCP is enabled — not only in
-        // write mode.
-        if self.enabled && self.bearer_token.is_none() {
-            return Err(
-                "HATCHDOOR_MCP_ENABLED is set but HATCHDOOR_MCP_BEARER_TOKEN is missing"
-                    .to_string(),
-            );
-        }
-        Ok(())
     }
 
     /// The base64 cap every base64 tool applies, on decoded bytes (#632): the
@@ -258,29 +236,6 @@ mod tests {
     use super::*;
     use crate::runtime_config::{Environment, RuntimeConfig, live_settings_defaults};
     use tempfile::tempdir;
-
-    #[test]
-    fn validate_rejects_write_mode_without_token() {
-        let mut config = McpConfig::disabled();
-        config.enabled = true;
-        config.write_enabled = true;
-        assert!(config.validate().is_err());
-
-        config.bearer_token = Some("token".to_string());
-        assert!(config.validate().is_ok());
-    }
-
-    #[test]
-    fn validate_rejects_enabled_without_token() {
-        let mut config = McpConfig::disabled();
-        config.enabled = true;
-        // Read-only mode still exposes the whole vault, so a token is required
-        // whenever MCP is enabled at all — not only in write mode.
-        assert!(config.validate().is_err());
-
-        config.bearer_token = Some("token".to_string());
-        assert!(config.validate().is_ok());
-    }
 
     #[test]
     fn server_instructions_qualify_mcp_attachment_token_capability() {

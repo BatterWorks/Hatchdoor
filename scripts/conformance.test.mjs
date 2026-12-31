@@ -41,7 +41,7 @@ test("names the evidence directories the way the recorded runs do", () => {
   assert.equal(withoutColour("\u001b[32mpassed\u001b[0m"), "passed");
 });
 
-test("the proxy adds the bearer token and passes everything else through", async () => {
+test("the proxy adds the agent key and passes everything else through", async () => {
   const seen = [];
   const upstream = await serve(async (request, response) => {
     seen.push({
@@ -57,7 +57,7 @@ test("the proxy adds the bearer token and passes everything else through", async
   const port = await freePort();
   const proxy = await startProxy({
     target: `http://127.0.0.1:${upstream.port}`,
-    token: FAKE_TOKEN,
+    key: FAKE_TOKEN,
     port,
   });
   try {
@@ -78,7 +78,7 @@ test("the proxy adds the bearer token and passes everything else through", async
       },
     ]);
     await assert.rejects(
-      startProxy({ target: "http://127.0.0.1:1", token: FAKE_TOKEN, port }),
+      startProxy({ target: "http://127.0.0.1:1", key: FAKE_TOKEN, port }),
       /port \d+ is taken/,
     );
   } finally {
@@ -89,9 +89,7 @@ test("the proxy adds the bearer token and passes everything else through", async
 
 test("fails at once, naming dev-start, when the dev server is not up", async () => {
   const port = await freePort();
-  const result = await runNode([SCRIPT, "--port", String(port)], {
-    env: { HATCHDOOR_MCP_BEARER_TOKEN: FAKE_TOKEN },
-  });
+  const result = await runNode([SCRIPT, "--port", String(port)]);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /did not answer .*just dev-start/);
 });

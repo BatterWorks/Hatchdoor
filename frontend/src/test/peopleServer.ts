@@ -3,7 +3,9 @@
 
 import { vi } from "vitest";
 
+import type { AgentKey } from "../features/agent-keys";
 import type { ListedPerson } from "../features/people/people";
+import { aKey, SECRET } from "./ownPageServer";
 
 export const RIGHT_CODE = "123456";
 
@@ -61,6 +63,8 @@ export function fakePeople(
     /** The public address, when one is set. */
     address: null as string | null,
     isAway: false,
+    /** The two switches over every agent key. */
+    agents: { connect: true, change_notes: true },
     /** The changes sent, as `[method, route, body]`. */
     sent: [] as [string, string, Record<string, unknown>][],
   };
@@ -92,13 +96,45 @@ export function fakePeople(
     server.provedUntil = "2026-12-30T10:15:00Z";
     return null;
   };
-  const answer = (route: string, body: Record<string, unknown>) => {
+  const answer = (
+    route: string,
+    body: Record<string, unknown>,
+    method: string,
+  ) => {
     if (server.refusal) {
       return json(server.refusal, 409);
     }
     const [id, ...parts] = route.split("/");
     const part = parts.length > 0 ? parts.join("/") : undefined;
     const person = server.people.find((each) => each.id === id);
+    if (parts[0] === "agent-keys" && person) {
+      const keys = person.agent_keys ?? [];
+      if (method === "DELETE") {
+        return update(id, {
+          agent_keys: keys.filter((key) => key.id !== parts[1]),
+        });
+      }
+      const refused = lacksProof(body.proof);
+      if (!refused) {
+        const { name, level, vaults, ends_at } = body as unknown as AgentKey;
+        const you = server.people.find((each) => each.you);
+        const made = { name, level, vaults, ends_at, id: "key-new" };
+        update(id, {
+          agent_keys: [
+            aKey({
+              ...made,
+              person_id: id,
+              made_by: you?.sign_in_name,
+              last_used_at: null,
+            }),
+            ...keys,
+          ],
+        });
+      }
+      return (
+        refused ?? json({ id: "key-new", key: SECRET, address: null }, 201)
+      );
+    }
     switch (part) {
       case undefined:
         server.people = [
@@ -160,7 +196,7 @@ export function fakePeople(
       const route = url.slice("/api/v1/people/".length);
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       server.sent.push([String(init?.method), route, body]);
-      return answer(route, body);
+      return answer(route, body, String(init?.method));
     }
     const you = server.people.find((person) => person.you);
     if (url === "/api/v1/me") {
@@ -168,6 +204,8 @@ export function fakePeople(
         sign_in_name: you?.sign_in_name,
         proved_until: server.provedUntil,
         sign_ins: [],
+        agent_keys: you?.agent_keys ?? [],
+        agents: server.agents,
         notices: [],
       });
     }

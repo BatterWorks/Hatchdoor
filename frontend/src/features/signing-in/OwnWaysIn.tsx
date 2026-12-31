@@ -7,6 +7,7 @@ import { AddAuthenticator } from "./AddAuthenticator";
 import { nameOf, onDay, othersOf } from "./deviceWords";
 import { isWholeCode, NOT_A_CODE } from "./digits";
 import { ErrorLine } from "./ErrorLine";
+import { FormButtons } from "./FormButtons";
 import { ListOf } from "./ListOf";
 import {
   changePassword,
@@ -347,30 +348,5 @@ export function NewPhone({
         )}
       </form>
     </>
-  );
-}
-
-function FormButtons({
-  busy,
-  action,
-  onCancel,
-}: {
-  busy: boolean;
-  action: string;
-  onCancel: () => void;
-}) {
-  return (
-    <div className="settings-modal-actions">
-      <button
-        type="submit"
-        className="settings-btn settings-btn-hot"
-        disabled={busy}
-      >
-        {action}
-      </button>
-      <button type="button" className="settings-btn" onClick={onCancel}>
-        Cancel
-      </button>
-    </div>
   );
 }

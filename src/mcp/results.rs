@@ -562,16 +562,16 @@ mod schema_tests {
             write_enabled: true,
             max_attachment_bytes: 10 * 1024 * 1024,
             max_base64_bytes: 5 * 1024 * 1024,
-            bearer_token: Some("test-token".to_string()),
             allowed_origins: vec![],
             rate_limits_enabled: true,
             public_url: None,
             request_origin: None,
             client_name: None,
         };
-        let mut names: Vec<String> = crate::mcp::tools::setup_tools_list()
+        let access = crate::people::VaultAccess::to_everything();
+        let mut names: Vec<String> = crate::mcp::tools::setup_tools_list(&access)
             .into_iter()
-            .chain(crate::mcp::tools::tools_list(&write_enabled))
+            .chain(crate::mcp::tools::tools_list(&write_enabled, &access))
             .map(|tool| {
                 tool["name"]
                     .as_str()
@@ -673,7 +673,7 @@ mod schema_tests {
                     path_note: "resolve against this MCP endpoint",
                     max_bytes: 100_000_000,
                     recommended_for: "the default",
-                    auth: "bearer token",
+                    auth: "agent key",
                     requires: "HTTP",
                     usage: "POST multipart/form-data",
                 },

@@ -6,10 +6,9 @@ tags: [type/how-to, topic/people, topic/vaults]
 
 Every Vault has one **owner**, and nobody else can read it until it is shared with them. You share it with a person or with a whole group, to **Read** or to **Read and write**. Somebody who has no access to a Vault does not find it anywhere in Hatchdoor, not even its name.
 
-The owner is whoever added it. A Vault that an agent adds belongs to the first admin, and so does every Vault that was there before anyone could sign in.
+The owner is whoever added it. Every Vault that was there before anyone could sign in belongs to the first admin.
 
-> [!warning] Agents do not follow this yet
-> In this version, agents use the shared MCP password, and it still opens every Vault, whoever they work for. Give that password only to people who may read everything. See [[The security model#MCP bearer token]].
+An agent follows its person. It reaches a Vault only while the person it works for does, and does no more there than they can. When somebody loses a Vault, their agents lose it at the next call. See [[Connect your agent]].
 
 ## Share a Vault with someone
 
@@ -71,7 +70,7 @@ An admin of the server also controls the computer it runs on, or knows who does.
 
 ## Leave a Vault
 
-Open a Vault under **Shared with you** in Settings and select **Leave this Vault**. You lose it at once, unless a group still lets you in. Hatchdoor tells you before you leave, and says which group. Only an admin can take you out of it, so the button is not there on a Vault you reach through a group alone. The owner or an admin can share it with you again. An admin takes themselves out with **Stop** in the **Share** window instead.
+Open a Vault under **Shared with you** in Settings and select **Leave this Vault**. You and your agents lose it at once, unless a group still lets you in. Hatchdoor tells you before you leave, and says which group. Only an admin can take you out of it, so the button is not there on a Vault you reach through a group alone. The owner or an admin can share it with you again. An admin takes themselves out with **Stop** in the **Share** window instead.
 
 ## When someone is removed
 

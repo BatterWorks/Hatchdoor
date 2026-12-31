@@ -38,7 +38,8 @@ use crate::vault_registry::VaultId;
 use super::super::config::McpConfig;
 use super::super::docs_pointers;
 use super::super::protocol::{JsonRpcFailure, tool_structured_error, tool_success};
-use super::{agent_access, read_only_tool_annotations};
+use super::read_only_tool_annotations;
+use crate::people::{Need, VaultAccess};
 
 /// One tool's answer: the structure whose schema `tools/list` advertises,
 /// serialised once.
@@ -274,6 +275,7 @@ struct EditVaultArgs {
 
 pub(super) async fn search_notes_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: SearchArgs = parse("search_notes", arguments)?;
@@ -281,7 +283,7 @@ pub(super) async fn search_notes_tool(
         Ok(scope) => scope,
         Err(refusal) => return Ok(refusal),
     };
-    let reads = VaultReads::new(&state, agent_access(&state));
+    let reads = VaultReads::new(&state, access.clone());
     let surface = reads.surface();
     // The same comma-separated token grammar the `layers=` query uses, so a
     // selector means the same thing on both surfaces.
@@ -306,7 +308,7 @@ pub(super) async fn search_notes_tool(
     // Query embedding (semantic mode) and SQLite work both run off the async
     // runtime, exactly as the HTTP search route runs them.
     let result = tokio::task::spawn_blocking(move || {
-        VaultSearchCore::new(&cache, &vaults, embedder.as_ref(), agent_access(&state))
+        VaultSearchCore::new(&cache, &vaults, embedder.as_ref(), access)
             .on_surface(surface)
             .search(request)
     })
@@ -338,6 +340,7 @@ pub(super) async fn search_notes_tool(
 
 pub(super) async fn get_note_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: ExactSlugArgs = parse("get_note", arguments)?;
@@ -346,7 +349,7 @@ pub(super) async fn get_note_tool(
         Err(refusal) => return Ok(refusal),
     };
     let slug = args.slug.clone();
-    match VaultReads::new(&state, agent_access(&state))
+    match VaultReads::new(&state, access)
         .read(move |core| core.exact_note(vault_id, &slug))
         .await
     {
@@ -358,6 +361,7 @@ pub(super) async fn get_note_tool(
 
 pub(super) async fn get_note_outline_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: ExactSlugArgs = parse("get_note_outline", arguments)?;
@@ -366,7 +370,7 @@ pub(super) async fn get_note_outline_tool(
         Err(refusal) => return Ok(refusal),
     };
     let slug = args.slug.clone();
-    match VaultReads::new(&state, agent_access(&state))
+    match VaultReads::new(&state, access)
         .read(move |core| core.note_outline(vault_id, &slug))
         .await
     {
@@ -378,6 +382,7 @@ pub(super) async fn get_note_outline_tool(
 
 pub(super) async fn get_note_section_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: NoteSectionArgs = parse("get_note_section", arguments)?;
@@ -386,7 +391,7 @@ pub(super) async fn get_note_section_tool(
         Err(refusal) => return Ok(refusal),
     };
     let slug = args.slug.clone();
-    match VaultReads::new(&state, agent_access(&state))
+    match VaultReads::new(&state, access)
         .read(move |core| core.note_sections(vault_id, &slug, &args.headings))
         .await
     {
@@ -398,6 +403,7 @@ pub(super) async fn get_note_section_tool(
 
 pub(super) async fn evaluate_saved_query_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: SavedQueryArgs = parse("evaluate_saved_query", arguments)?;
@@ -406,7 +412,7 @@ pub(super) async fn evaluate_saved_query_tool(
         Err(refusal) => return Ok(refusal),
     };
     let slug = args.slug.clone();
-    match VaultReads::new(&state, agent_access(&state))
+    match VaultReads::new(&state, access)
         .read(move |core| core.saved_query(vault_id, &slug, args.name.as_deref()))
         .await
     {
@@ -420,6 +426,7 @@ pub(super) async fn evaluate_saved_query_tool(
 
 pub(super) async fn get_note_links_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: ExactSlugArgs = parse("get_note_links", arguments)?;
@@ -428,7 +435,7 @@ pub(super) async fn get_note_links_tool(
         Err(refusal) => return Ok(refusal),
     };
     let slug = args.slug.clone();
-    match VaultReads::new(&state, agent_access(&state))
+    match VaultReads::new(&state, access)
         .read(move |core| core.exact_note_links(vault_id, &slug))
         .await
     {
@@ -440,6 +447,7 @@ pub(super) async fn get_note_links_tool(
 
 pub(super) async fn resolve_wikilink_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: ResolveArgs = parse("resolve_wikilink", arguments)?;
@@ -447,7 +455,7 @@ pub(super) async fn resolve_wikilink_tool(
         Ok(vault_id) => vault_id,
         Err(refusal) => return Ok(refusal),
     };
-    match VaultReads::new(&state, agent_access(&state))
+    match VaultReads::new(&state, access)
         .read(move |core| core.resolve_wikilink(vault_id, &args.target))
         .await
     {
@@ -463,6 +471,7 @@ pub(super) async fn resolve_wikilink_tool(
 
 pub(super) async fn get_tree_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: TreeArgs = parse("get_tree", arguments)?;
@@ -477,7 +486,7 @@ pub(super) async fn get_tree_tool(
         // An agent gets no canvases in its tree (ADR-53).
         include_files: false,
     };
-    match VaultReads::new(&state, agent_access(&state))
+    match VaultReads::new(&state, access)
         .read(move |core| core.trees(scope, tree_scope))
         .await
     {
@@ -488,6 +497,7 @@ pub(super) async fn get_tree_tool(
 
 pub(super) async fn get_stats_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: ScopeArgs = parse("get_stats", arguments)?;
@@ -495,7 +505,7 @@ pub(super) async fn get_stats_tool(
         Ok(scope) => scope,
         Err(refusal) => return Ok(refusal),
     };
-    match VaultReads::new(&state, agent_access(&state))
+    match VaultReads::new(&state, access)
         .read(move |core| core.statistics(scope))
         .await
     {
@@ -509,9 +519,10 @@ pub(super) async fn get_stats_tool(
 
 pub(super) async fn get_graph_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
-    collection_read(state, "get_graph", arguments, |core, scope| {
+    collection_read(state, access, "get_graph", arguments, |core, scope| {
         core.graphs(scope)
     })
     .await
@@ -521,6 +532,7 @@ pub(super) async fn get_graph_tool(
 /// they ask the core for.
 async fn collection_read<T, F>(
     state: AppState,
+    access: VaultAccess,
     tool: &str,
     arguments: Value,
     project: F,
@@ -536,7 +548,7 @@ where
         Ok(scope) => scope,
         Err(refusal) => return Ok(refusal),
     };
-    match VaultReads::new(&state, agent_access(&state))
+    match VaultReads::new(&state, access)
         .read(move |core| project(core, scope))
         .await
     {
@@ -547,11 +559,12 @@ where
 
 pub(super) async fn find_link_problems_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: LinkFindingsArgs = parse("find_link_problems", arguments)?;
     let vault_id = scoped_vault_id(&args.vault_id)?;
-    match VaultReads::new(&state, agent_access(&state))
+    match VaultReads::new(&state, access)
         .read(move |core| {
             core.find_link_problems(vault_id, args.kind, args.limit, args.cursor.as_deref())
         })
@@ -564,6 +577,7 @@ pub(super) async fn find_link_problems_tool(
 
 pub(super) async fn recently_modified_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: RecentArgs = parse("recently_modified", arguments)?;
@@ -572,7 +586,7 @@ pub(super) async fn recently_modified_tool(
         Err(refusal) => return Ok(refusal),
     };
     let limit = clamp_recent_limit(args.limit);
-    match VaultReads::new(&state, agent_access(&state))
+    match VaultReads::new(&state, access)
         .read(move |core| core.recently_modified(scope, limit))
         .await
     {
@@ -583,6 +597,7 @@ pub(super) async fn recently_modified_tool(
 
 pub(super) async fn query_notes_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: QueryArgs = parse("query_notes", arguments)?;
@@ -596,7 +611,7 @@ pub(super) async fn query_notes_tool(
         // Clamped by the core, so the two adapters cannot bound it differently.
         limit: args.limit,
     };
-    match VaultReads::new(&state, agent_access(&state))
+    match VaultReads::new(&state, access)
         .read(move |core| core.query_notes(scope, &request))
         .await
     {
@@ -607,6 +622,7 @@ pub(super) async fn query_notes_tool(
 
 pub(super) async fn find_text_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: FindTextArgs = parse("find_text", arguments)?;
@@ -623,7 +639,7 @@ pub(super) async fn find_text_tool(
         limit: args.limit,
         snippets_per_note: args.snippets_per_note,
     };
-    match VaultReads::new(&state, agent_access(&state))
+    match VaultReads::new(&state, access)
         .read(move |core| core.find_text(scope, &request))
         .await
     {
@@ -634,6 +650,7 @@ pub(super) async fn find_text_tool(
 
 pub(super) async fn get_frontmatter_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: ExactSlugArgs = parse("get_frontmatter", arguments)?;
@@ -642,7 +659,7 @@ pub(super) async fn get_frontmatter_tool(
     // Note up, kept at the protocol level rather than folded into not-found.
     let slug = super::non_empty_argument("slug", args.slug)?;
     let lookup_slug = slug.clone();
-    match VaultReads::new(&state, agent_access(&state))
+    match VaultReads::new(&state, access)
         .read(move |core| core.exact_note_frontmatter(vault_id, &lookup_slug))
         .await
     {
@@ -663,13 +680,14 @@ pub(super) async fn get_frontmatter_tool(
 
 pub(super) async fn list_note_attachments_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: ExactSlugArgs = parse("list_note_attachments", arguments)?;
     let vault_id = scoped_vault_id(&args.vault_id)?;
     let slug = super::non_empty_argument("slug", args.slug)?;
     let lookup_slug = slug.clone();
-    match VaultReads::new(&state, agent_access(&state))
+    match VaultReads::new(&state, access)
         .read(move |core| core.note_attachments(vault_id, &lookup_slug))
         .await
     {
@@ -722,6 +740,7 @@ struct FetchedAttachment {
 /// refused with `attachment_too_large_for_base64` before any byte is read.
 pub(super) async fn get_attachment_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
     config: &McpConfig,
     max_base64_bytes: u64,
@@ -734,7 +753,7 @@ pub(super) async fn get_attachment_tool(
     // Resolution, the size check, and the read are all blocking filesystem
     // work; they happen in one offloaded trip rather than on a tokio worker.
     let lookup_path = relative_path.clone();
-    let fetched = VaultReads::new(&state, agent_access(&state))
+    let fetched = VaultReads::new(&state, access.clone())
         .read(move |core| {
             let asset: ResolvedAsset = match core.contained_asset(vault_id, &lookup_path)? {
                 Ok(asset) => asset,
@@ -794,17 +813,17 @@ pub(super) async fn get_attachment_tool(
 
     let content = match fetched.bytes {
         None => {
-            // A transfer link (ADR-27): the agent holds neither this session's
-            // token nor the server's address, so the link carries both.
-            let (key, base) = super::transfer_link_signer(&state, config)?;
+            // A transfer link (ADR-27): the agent knows neither its own key nor
+            // the server's address, so the link gives it what it needs.
+            let (key_id, base) = super::link_for(&access, config)?;
             let link = state
                 .transfer_links
-                .mint_download(&key, base, vault_id, &relative_path);
+                .mint_download(key_id, base, vault_id, &relative_path);
             results::AttachmentContent::Url {
                 download_url: link.url,
                 expires_at: link.expires_at,
                 path_note: "Absolute URL; fetch it as it is, e.g. curl -o <file> '<download_url>'.",
-                auth: "None needed: the link carries its own credential for this one file. It works any number of times until expires_at, five minutes after it was issued, and stops sooner if the server restarts, its MCP token changes, or MCP is disabled; call get_attachment again for a fresh one. The download is limited to HATCHDOOR_MCP_MAX_BASE64_BYTES and counts against this session's tool quota. If this client cannot make an out-of-band HTTP request at all, call get_attachment again with encoding \"base64\".",
+                auth: "None needed: the link carries its own credential for this one file. It works any number of times until expires_at, five minutes after it was issued, and stops sooner if the server restarts, the agent key that asked for it ends or loses this Vault, or MCP is disabled; call get_attachment again for a fresh one. The download is limited to HATCHDOOR_MCP_MAX_BASE64_BYTES and counts against this session's tool quota. If this client cannot make an out-of-band HTTP request at all, call get_attachment again with encoding \"base64\".",
             }
         }
         Some(bytes) => {
@@ -834,19 +853,21 @@ enum AttachmentFailure {
 /// when uploads are unavailable ("not here, and why") is as useful as the
 /// methods themselves, so this reports capability rather than refusing.
 ///
-/// Two independent gates decide `enabled`, and they fail for different
+/// Three independent gates decide `enabled`, and they fail for different
 /// reasons an agent should not conflate: `HATCHDOOR_MCP_WRITE_ENABLED` is
 /// instance-wide and operator-owned, while `capabilities.mutate` belongs to
 /// this Vault's own source mode and lifecycle phase (a pull-only or
-/// not-yet-Ready Vault refuses writes on an instance where write mode is on).
+/// not-yet-Ready Vault refuses writes on an instance where write mode is on),
+/// and the agent's key can stop at reading.
 pub(super) async fn attachment_import_config_tool(
     state: AppState,
+    access: VaultAccess,
     config: &McpConfig,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: VaultIdArgs = parse("get_attachment_import_config", arguments)?;
     let vault_id = scoped_vault_id(&args.vault_id)?;
-    let capabilities = match VaultReads::new(&state, agent_access(&state))
+    let capabilities = match VaultReads::new(&state, access.clone())
         .read(move |core| core.vault_capabilities(vault_id))
         .await
     {
@@ -854,7 +875,8 @@ pub(super) async fn attachment_import_config_tool(
         Err(error) => return read_failure(error),
     };
     let vault_mutable = capabilities.mutate;
-    let enabled = config.write_enabled && vault_mutable;
+    let refused = access.allows(vault_id, Need::Change).err();
+    let enabled = config.write_enabled && vault_mutable && refused.is_none();
 
     let methods: Vec<results::AttachmentImportMethod> = if enabled {
         vec![
@@ -873,8 +895,8 @@ pub(super) async fn attachment_import_config_tool(
                 path: format!("/api/v1/vaults/{vault_id}/attachments"),
                 path_note: "Relative path — resolve it against the same scheme, host, and port as this MCP endpoint.",
                 max_bytes: config.max_attachment_bytes,
-                recommended_for: "clients that already hold a bearer token and the server's address; an agent inside an MCP client usually holds neither, so use create_upload_link instead",
-                auth: "Send `Authorization: Bearer <token>` with this session's MCP token. It is accepted only while MCP and MCP write mode are both currently enabled, checked per request: if an operator disables either one, it loses upload access immediately even though the same token still reads.",
+                recommended_for: "clients that hold their agent key and the server's address; an agent inside an MCP client usually holds neither, so use create_upload_link instead",
+                auth: "Send `Authorization: Bearer <key>` with this session's agent key. It is accepted only while MCP and MCP write mode are both currently enabled, checked per request: if an operator disables either one, it loses upload access immediately even though the same key still reads.",
                 requires: "ability to make an HTTP request outside MCP (e.g. shell/curl)",
                 usage: "POST multipart/form-data with fields `target_relative_path` and `file`.",
             },
@@ -891,11 +913,13 @@ pub(super) async fn attachment_import_config_tool(
     };
 
     let usage = if enabled {
-        "Upload methods are available for this Vault. Prefer create_upload_link and send the file to the link it returns; use the bearer-token HTTP endpoint only if this client holds the token itself; fall back to import_attachment (base64) only when an out-of-band HTTP request is not possible. To import an existing Markdown file as a note, use create_upload_link with a .md target: it is the only method that takes a note, and the file never passes through this conversation."
+        "Upload methods are available for this Vault. Prefer create_upload_link and send the file to the link it returns; use the HTTP endpoint only if this client holds its agent key itself; fall back to import_attachment (base64) only when an out-of-band HTTP request is not possible. To import an existing Markdown file as a note, use create_upload_link with a .md target: it is the only method that takes a note, and the file never passes through this conversation.".to_string()
     } else if !config.write_enabled {
-        "Attachment upload is disabled for this instance. An operator must set HATCHDOOR_MCP_WRITE_ENABLED; no other Vault will accept uploads either until they do."
+        "Attachment upload is disabled for this instance. An operator must set HATCHDOOR_MCP_WRITE_ENABLED; no other Vault will accept uploads either until they do.".to_string()
+    } else if let Some(refused) = refused {
+        format!("Attachment upload is unavailable for this Vault. {refused}")
     } else {
-        "Attachment upload is unavailable for this Vault's current source mode and lifecycle phase, though MCP write mode is enabled. Read this Vault's status and capabilities from list_vaults; another Vault may still accept uploads."
+        "Attachment upload is unavailable for this Vault's current source mode and lifecycle phase, though MCP write mode is enabled. Read this Vault's status and capabilities from list_vaults; another Vault may still accept uploads.".to_string()
     };
 
     Ok(tool_result(&results::AttachmentImportConfigResult {
@@ -908,7 +932,7 @@ pub(super) async fn attachment_import_config_tool(
             .map(|extension| extension.to_string())
             .collect(),
         methods,
-        usage: usage.to_string(),
+        usage,
     }))
 }
 
@@ -935,17 +959,17 @@ fn management_vault_id(raw: &str) -> Result<VaultId, VaultOperationError> {
 
 pub(super) async fn list_vaults_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let _: EmptyArgs = parse("list_vaults", arguments)?;
     // Off the async runtime: a Vault's link style can mean reading every note.
-    let listing = tokio::task::spawn_blocking(move || {
-        VaultCollectionManagement::new(&state, agent_access(&state)).list()
-    })
-    .await
-    .map_err(|join_error| {
-        JsonRpcFailure::internal(format!("background task panicked: {join_error}"))
-    })?;
+    let listing =
+        tokio::task::spawn_blocking(move || VaultCollectionManagement::new(&state, access).list())
+            .await
+            .map_err(|join_error| {
+                JsonRpcFailure::internal(format!("background task panicked: {join_error}"))
+            })?;
     Ok(match listing {
         // A Vault status error the manual explains names its page (#583).
         Ok(listing) => tool_success(docs_pointers::attach_to_vault_listing(
@@ -1041,11 +1065,12 @@ pub(super) fn search_docs_tool(arguments: Value) -> Result<Value, JsonRpcFailure
 /// inside `VAULT_PATH` (ADR-54).
 pub(super) async fn create_vault_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let request: CreateVaultRequest = parse("create_vault", arguments)?;
     management_result::<results::CreateVaultResult>(
-        VaultCollectionManagement::within_vault_mount(&state, agent_access(&state))
+        VaultCollectionManagement::within_vault_mount(&state, access)
             .create(request)
             .await,
     )
@@ -1053,6 +1078,7 @@ pub(super) async fn create_vault_tool(
 
 pub(super) async fn edit_vault_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: EditVaultArgs = parse("edit_vault", arguments)?;
@@ -1068,7 +1094,7 @@ pub(super) async fn edit_vault_tool(
         archive_folder: args.archive_folder,
         commit_identity: args.commit_identity,
     };
-    let core = VaultCollectionManagement::within_vault_mount(&state, agent_access(&state));
+    let core = VaultCollectionManagement::within_vault_mount(&state, access);
     let result = match management_vault_id(&args.vault_id) {
         Ok(vault_id) => core.edit(vault_id, request).await,
         Err(error) => Err(error),
@@ -1078,10 +1104,11 @@ pub(super) async fn edit_vault_tool(
 
 pub(super) async fn enable_vault_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: VaultControlArgs = parse("enable_vault", arguments)?;
-    let core = VaultCollectionManagement::new(&state, agent_access(&state));
+    let core = VaultCollectionManagement::new(&state, access);
     let result = match management_vault_id(&args.vault_id) {
         Ok(vault_id) => {
             core.set_enabled(vault_id, args.expected_registry_revision, true)
@@ -1094,10 +1121,11 @@ pub(super) async fn enable_vault_tool(
 
 pub(super) async fn disable_vault_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: VaultControlArgs = parse("disable_vault", arguments)?;
-    let core = VaultCollectionManagement::new(&state, agent_access(&state));
+    let core = VaultCollectionManagement::new(&state, access);
     let result = match management_vault_id(&args.vault_id) {
         Ok(vault_id) => {
             core.set_enabled(vault_id, args.expected_registry_revision, false)
@@ -1110,10 +1138,11 @@ pub(super) async fn disable_vault_tool(
 
 pub(super) async fn disconnect_vault_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: VaultControlArgs = parse("disconnect_vault", arguments)?;
-    let core = VaultCollectionManagement::new(&state, agent_access(&state));
+    let core = VaultCollectionManagement::new(&state, access);
     let result = match management_vault_id(&args.vault_id) {
         Ok(vault_id) => {
             core.disconnect(vault_id, args.expected_registry_revision)
@@ -1126,10 +1155,11 @@ pub(super) async fn disconnect_vault_tool(
 
 pub(super) async fn sync_vault_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: VaultIdArgs = parse("sync_vault", arguments)?;
-    let core = VaultCollectionManagement::new(&state, agent_access(&state));
+    let core = VaultCollectionManagement::new(&state, access);
     management_result::<results::SyncVaultResult>(
         management_vault_id(&args.vault_id).and_then(|vault_id| core.sync(vault_id)),
     )
@@ -1137,10 +1167,11 @@ pub(super) async fn sync_vault_tool(
 
 pub(super) async fn retry_vault_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: VaultIdArgs = parse("retry_vault", arguments)?;
-    let core = VaultCollectionManagement::new(&state, agent_access(&state));
+    let core = VaultCollectionManagement::new(&state, access);
     let result = match management_vault_id(&args.vault_id) {
         Ok(vault_id) => core.retry(vault_id).await,
         Err(error) => Err(error),
@@ -1153,10 +1184,11 @@ pub(super) async fn retry_vault_tool(
 /// from `git`/`git_error`.
 pub(super) async fn publish_recovery_branch_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: VaultIdArgs = parse("publish_recovery_branch", arguments)?;
-    let core = VaultCollectionManagement::new(&state, agent_access(&state));
+    let core = VaultCollectionManagement::new(&state, access);
     management_result::<results::PublishRecoveryBranchResult>(
         management_vault_id(&args.vault_id).and_then(|vault_id| core.publish_recovery(vault_id)),
     )
@@ -1169,10 +1201,11 @@ pub(super) async fn publish_recovery_branch_tool(
 /// reports itself stale rather than only observe it (#228).
 pub(super) async fn refresh_vault_tool(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: VaultIdArgs = parse("refresh_vault", arguments)?;
-    let core = VaultCollectionManagement::new(&state, agent_access(&state));
+    let core = VaultCollectionManagement::new(&state, access);
     let result = match management_vault_id(&args.vault_id) {
         Ok(vault_id) => core.refresh(vault_id).await,
         Err(error) => Err(error),

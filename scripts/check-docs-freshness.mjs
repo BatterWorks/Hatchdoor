@@ -251,6 +251,20 @@ const SURFACES = [
     ],
   },
   {
+    id: "agent-keys",
+    label: "Agent keys, and what each agent app is given to paste",
+    paths: [
+      "src/people/agent_keys.rs",
+      "src/handlers/agent_keys.rs",
+      "frontend/src/features/agent-keys/",
+    ],
+    notes: [
+      `${GET_STARTED}/Connect your agent.md`,
+      `${GUIDES}/How to work in a Vault as an agent.md`,
+      `${CONCEPTS}/The security model.md`,
+    ],
+  },
+  {
     id: "home-folders",
     label: "Home folders, and removing or giving away a Vault",
     paths: [

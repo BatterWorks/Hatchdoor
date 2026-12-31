@@ -18,13 +18,13 @@ impl PeopleAccess {
     }
 
     /// Where a Vault goes that this caller adds: their home folder, and for an
-    /// agent with the shared token the first admin's, who owns what it adds.
+    /// agent its person's, who owns what it adds.
     pub(crate) fn home_of(&self, access: &VaultAccess) -> Result<PathBuf, HomeFolderError> {
         let name = {
             let on_file = self.on_file();
             let records = on_file.records.as_ref();
             records.and_then(|records| {
-                let id = access.adds_for(records)?;
+                let id = access.adds_for()?;
                 records.person(&id)?.home_folder.clone()
             })
         };

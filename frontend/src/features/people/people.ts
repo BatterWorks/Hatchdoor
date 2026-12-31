@@ -5,6 +5,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 
 import { apiFetch } from "../../api/api";
+import type { AgentKey } from "../agent-keys";
 import {
   getVaultCollectionSnapshot,
   refreshVaultCollection,
@@ -32,6 +33,8 @@ export type ListedPerson = {
   reset_link?: { ends_at: string; made_on_server: boolean };
   /** For an admin only. */
   signs_in_with?: ("password" | "authenticator")[];
+  /** For an admin only. */
+  agent_keys?: AgentKey[];
 };
 
 export type ListedGroup = {
@@ -148,10 +151,10 @@ export const isInNow = (group: ListedGroup, person: ListedPerson) =>
 
 /** Send a change, and read again what it can have changed: the list, and the
  * proof the reader gave with it. */
-async function change(
+export async function change(
   url: string,
   body: object,
-  method?: "POST" | "PUT" | "DELETE",
+  method?: "POST" | "PUT" | "PATCH" | "DELETE",
 ): Promise<Response | Refusal> {
   const answer = await send(`/api/v1/${url}`, body, method);
   await Promise.all([loadPeople(), loadOwnPage()]);

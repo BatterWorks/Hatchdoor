@@ -574,6 +574,9 @@ pub async fn vault_scoped_upload_attachment_handler(
         Ok(form) => form,
         Err(error) => return respond(error),
     };
+    if access.agent().is_some() && !agents_may_write_now(&state) {
+        return agents_only_read(vault_id);
+    }
 
     let target_relative_path = match non_empty_input(
         vault_id,
@@ -601,6 +604,24 @@ pub async fn vault_scoped_upload_attachment_handler(
         Ok(outcome) => attachment_outcome_response(vault_id, outcome),
         Err(error) => mutation_error_response(error),
     }
+}
+
+/// Asked again once an agent's upload is in: a large one takes a while, and an
+/// admin can stop agents meanwhile.
+pub(super) fn agents_may_write_now(state: &AppState) -> bool {
+    AppState::runtime_mcp_config(&state.runtime_snapshot())
+        .is_ok_and(|mcp| mcp.enabled && mcp.write_enabled)
+}
+
+pub(super) fn agents_only_read(vault_id: VaultId) -> Response {
+    VaultApiError::new(
+        "mcp_write_disabled",
+        "An agent can't upload now: agents may only read on this server \
+         (HATCHDOOR_MCP_WRITE_ENABLED).",
+        Some(vault_id),
+        false,
+    )
+    .respond(StatusCode::FORBIDDEN)
 }
 
 /// The fields of an attachment upload form: `target_relative_path` and

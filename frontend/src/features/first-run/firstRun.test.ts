@@ -9,20 +9,17 @@ import {
 } from "vitest";
 
 import {
-  clientConfigs,
   connectAgent,
   DISMISSED_KEY,
   dismissFirstRun,
   fetchAgentSetup,
   fetchFreshInstall,
-  mcpAddress,
   recordSearchResults,
   reopenFirstRun,
   resetFirstRunForTests,
   SEARCH_KEY,
   setUsageReport,
   shouldShowFirstRun,
-  TOKEN_PLACEHOLDER,
   type AgentSetup,
 } from "./firstRun";
 
@@ -56,7 +53,7 @@ function serve(routes: Record<string, { status?: number; body: unknown }>): {
 function setting(
   key: string,
   value: string | null,
-  extra: Partial<{ locked: string | null; configured: boolean }> = {},
+  extra: Partial<{ locked: string | null }> = {},
 ) {
   return { key, value, locked: null, ...extra };
 }
@@ -71,10 +68,6 @@ function settingsBody(
       "HATCHDOOR_MCP_WRITE_ENABLED",
       "false",
     ),
-    HATCHDOOR_MCP_BEARER_TOKEN: setting("HATCHDOOR_MCP_BEARER_TOKEN", null, {
-      configured: false,
-    }),
-    HATCHDOOR_PUBLIC_URL: setting("HATCHDOOR_PUBLIC_URL", ""),
     HATCHDOOR_UPDATE_CHECK_ENABLED: setting(
       "HATCHDOOR_UPDATE_CHECK_ENABLED",
       "false",
@@ -88,9 +81,6 @@ const OFF: AgentSetup = {
   mcpEnabled: false,
   mcpLocked: false,
   writesEnabled: false,
-  writesLocked: false,
-  tokenLocked: false,
-  publicUrl: "",
   updateCheckEnabled: false,
   updateCheckLocked: false,
   usageReportEnabled: false,
@@ -183,24 +173,12 @@ describe("fetchFreshInstall", () => {
 });
 
 describe("fetchAgentSetup", () => {
-  it("reads MCP, writes, the password, the update check and the last agent", async () => {
+  it("reads MCP, writes, the update check and the last agent", async () => {
     serve({
       "GET /api/settings": {
         body: settingsBody(
           {
             HATCHDOOR_MCP_ENABLED: setting("HATCHDOOR_MCP_ENABLED", "true"),
-            HATCHDOOR_MCP_BEARER_TOKEN: setting(
-              "HATCHDOOR_MCP_BEARER_TOKEN",
-              null,
-              {
-                configured: true,
-                locked: "environment",
-              },
-            ),
-            HATCHDOOR_PUBLIC_URL: setting(
-              "HATCHDOOR_PUBLIC_URL",
-              "https://notes.example.com",
-            ),
           },
           { name: "Claude Code", connected_at: "2026-10-03T09:00:00Z" },
         ),
@@ -212,8 +190,6 @@ describe("fetchAgentSetup", () => {
       value: {
         ...OFF,
         mcpEnabled: true,
-        tokenLocked: true,
-        publicUrl: "https://notes.example.com",
         lastAgent: {
           name: "Claude Code",
           connected_at: "2026-10-03T09:00:00Z",
@@ -267,134 +243,99 @@ describe("the usage report setting", () => {
 });
 
 describe("connectAgent", () => {
-  it("turns MCP on with writes off and a new password, through the Settings requests", async () => {
+  const MADE = {
+    status: 201,
+    body: { id: "k1", key: "hdk-secret", address: null },
+  };
+  const ON = {
+    body: settingsBody({
+      HATCHDOOR_MCP_ENABLED: setting("HATCHDOOR_MCP_ENABLED", "true"),
+    }),
+  };
+  /** What was sent that changes something. */
+  const changes = (calls: Call[]) =>
+    calls
+      .filter((call) => call.method !== "GET")
+      .map(({ url, body }) => [url, body]);
+  const A_READING_KEY = {
+    name: "Codex",
+    level: "read",
+    vaults: "every",
+    ends_at: null,
+  };
+
+  it("lets agents in, then makes a key that reads, with one proof", async () => {
     const { calls } = serve({
-      "POST /api/settings/mcp-token/generate": {
-        body: { value: "fresh-token" },
-      },
-      "PATCH /api/settings": {
-        body: settingsBody({
-          HATCHDOOR_MCP_ENABLED: setting("HATCHDOOR_MCP_ENABLED", "true"),
-          HATCHDOOR_MCP_BEARER_TOKEN: setting(
-            "HATCHDOOR_MCP_BEARER_TOKEN",
-            null,
-            {
-              configured: true,
-            },
-          ),
-        }),
+      "PATCH /api/settings": ON,
+      "POST /api/v1/me/agent-keys": MADE,
+    });
+    const answer = await connectAgent(OFF, "Codex", "123456");
+    expect(answer).toEqual({
+      setup: { ...OFF, mcpEnabled: true },
+      made: {
+        id: "k1",
+        name: "Codex",
+        key: "hdk-secret",
+        address: `${window.location.origin}/mcp`,
       },
     });
-    const result = await connectAgent(OFF);
-    expect(result.ok && result.value.token).toBe("fresh-token");
-    expect(result.ok && result.value.setup.mcpEnabled).toBe(true);
-    const patch = calls.find((call) => call.method === "PATCH");
-    expect(patch?.body).toEqual({
-      updates: {
-        HATCHDOOR_MCP_ENABLED: "true",
-        HATCHDOOR_MCP_WRITE_ENABLED: "false",
-        HATCHDOOR_MCP_BEARER_TOKEN: "fresh-token",
-      },
-      confirm: [],
-    });
-  });
-
-  it("never sends writes on, even when they were on", async () => {
-    const { calls } = serve({
-      "POST /api/settings/mcp-token/generate": { body: { value: "t" } },
-      "PATCH /api/settings": { body: settingsBody() },
-    });
-    await connectAgent({ ...OFF, writesEnabled: true });
-    const patch = calls.find((call) => call.method === "PATCH");
-    expect(
-      (patch?.body as { updates: Record<string, string> }).updates
-        .HATCHDOOR_MCP_WRITE_ENABLED,
-    ).toBe("false");
-  });
-
-  it("leaves settings held by the configuration file alone", async () => {
-    const { calls } = serve({
-      "PATCH /api/settings": { body: settingsBody() },
-    });
-    const result = await connectAgent({
-      ...OFF,
-      tokenLocked: true,
-      writesLocked: true,
-    });
-    expect(result.ok && result.value.token).toBeNull();
-    expect(calls.some((call) => call.url.includes("generate"))).toBe(false);
-    const patch = calls.find((call) => call.method === "PATCH");
-    expect(patch?.body).toEqual({
-      updates: { HATCHDOOR_MCP_ENABLED: "true" },
-      confirm: [],
-    });
-  });
-
-  it("refuses when the configuration file holds writes on, rather than connect an agent that can change notes", async () => {
-    const { calls } = serve({});
-    const result = await connectAgent({
-      ...OFF,
-      writesLocked: true,
-      writesEnabled: true,
-    });
-    expect(result.ok).toBe(false);
-    expect(calls).toHaveLength(0);
-  });
-
-  it("refuses when the configuration file keeps MCP off", async () => {
-    const { calls } = serve({});
-    const result = await connectAgent({ ...OFF, mcpLocked: true });
-    expect(result.ok).toBe(false);
-    expect(calls).toHaveLength(0);
-  });
-
-  it("reports a refused save in the server's words", async () => {
-    serve({
-      "POST /api/settings/mcp-token/generate": { body: { value: "t" } },
-      "PATCH /api/settings": {
-        status: 400,
-        body: { fields: [{ key: null, message: "Not allowed." }] },
-      },
-    });
-    expect(await connectAgent(OFF)).toEqual({
-      ok: false,
-      message: "Not allowed.",
-    });
-  });
-});
-
-describe("client configs", () => {
-  it("builds the MCP address from the public address, else this page's", () => {
-    expect(mcpAddress("", "http://192.168.1.20:42824")).toBe(
-      "http://192.168.1.20:42824/mcp",
-    );
-    expect(mcpAddress("https://notes.example.com/", "http://x")).toBe(
-      "https://notes.example.com/mcp",
-    );
-  });
-
-  it("fills the address and password into every client's config", () => {
-    const configs = clientConfigs("http://h:42824/mcp", "secret-1");
-    expect(configs.map((config) => config.label)).toEqual([
-      "Claude Code",
-      "Codex",
-      "OpenClaw",
-      "Hermes",
-      "Other",
+    // The switch over changing notes is not touched, whatever it says.
+    expect(changes(calls)).toEqual([
+      [
+        "/api/settings",
+        {
+          updates: { HATCHDOOR_MCP_ENABLED: "true" },
+          confirm: [],
+          proof: "123456",
+        },
+      ],
+      ["/api/v1/me/agent-keys", A_READING_KEY],
     ]);
-    for (const config of configs) {
-      expect(config.text).toContain("http://h:42824/mcp");
-      expect(config.text).toContain("Bearer secret-1");
-    }
-    const openclaw = JSON.parse(configs[2].text);
-    expect(openclaw.mcp.servers.hatchdoor.headers.Authorization).toBe(
-      "Bearer secret-1",
-    );
   });
 
-  it("uses a placeholder when the password cannot be shown", () => {
-    for (const config of clientConfigs("http://h/mcp", null)) {
-      expect(config.text).toContain(TOKEN_PLACEHOLDER);
-    }
+  it("only makes the key where agents may connect already", async () => {
+    const { calls } = serve({ "POST /api/v1/me/agent-keys": MADE });
+    await connectAgent({ ...OFF, mcpEnabled: true }, "Codex", "123456");
+    expect(changes(calls)).toEqual([
+      ["/api/v1/me/agent-keys", { ...A_READING_KEY, proof: "123456" }],
+    ]);
+  });
+
+  it("sends the code with the key when agents could connect already", async () => {
+    // Somebody switched it on after this page was read, so the code was not
+    // taken for it.
+    const { fetchMock, calls } = serve({
+      "PATCH /api/settings": ON,
+      "POST /api/v1/me/agent-keys": MADE,
+    });
+    const usual = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      const answer = (await usual(input, init)) as Response;
+      const isKey = init?.method === "POST";
+      return isKey && !JSON.parse(String(init.body)).proof
+        ? new Response(
+            JSON.stringify({ code: "proof_needed", error: "The code." }),
+            { status: 403 },
+          )
+        : answer;
+    });
+    expect(await connectAgent(OFF, "Codex", "123456")).toHaveProperty("made");
+    expect(changes(calls).at(-1)).toEqual([
+      "/api/v1/me/agent-keys",
+      { ...A_READING_KEY, proof: "123456" },
+    ]);
+  });
+
+  it("makes no key when letting agents in was refused", async () => {
+    const { calls } = serve({
+      "PATCH /api/settings": {
+        status: 403,
+        body: { code: "wrong_proof", error: "That code isn't right." },
+      },
+    });
+    expect(await connectAgent(OFF, "Codex", "000000")).toEqual({
+      refused: { code: "wrong_proof", message: "That code isn't right." },
+    });
+    expect(changes(calls)).toHaveLength(1);
   });
 });

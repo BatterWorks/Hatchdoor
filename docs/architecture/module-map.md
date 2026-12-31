@@ -1003,10 +1003,7 @@ accessor for "this key's value, or a descriptive error" that `src/config.rs`,
 `src/mcp/config.rs`, and `src/git/config.rs` all call rather than each keeping
 its own copy; `ConfigSnapshot::pinned_count` and `RuntimeConfig::settings_path`
 support the startup pinned-setting log line and local-versioning `.gitignore`
-setup respectively. `RuntimeConfig::value_revision` counts how many published
-snapshots changed one key's resolved value, so a consumer that derives
-something from a value (the transfer-link key from the MCP token) learns of
-every change, including a change back to an earlier value.
+setup respectively.
 
 **Consumers:** runtime composition constructs the startup instance. The
 settings HTTP API and the archive, index, MCP, and git live consumers bind a
@@ -1429,7 +1426,7 @@ followed by the full backend checks.
 
 **Status:** Added by #1034 (ADR-58, ADR-61, ADR-62). Later tickets of the 3.0
 people programme extend it: codes and password rules (#1035, built), the "You" page
-(#1036, built), adding people (#1037, built), getting back in (#1038, built), access to Vaults (#1039, built), groups (#1040, built), home folders (#1041, built), agent keys (#1042).
+(#1036, built), adding people (#1037, built), getting back in (#1038, built), access to Vaults (#1039, built), groups (#1040, built), home folders (#1041, built), agent keys (#1042, built; the levels manage and admin are #1043's).
 
 **Kind:** core/security. The fifth core beside those of ADR-19.
 
@@ -1438,6 +1435,7 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/mod.rs`
 - `src/people/activity.rs`
 - `src/people/actor.rs`
+- `src/people/agent_keys.rs`
 - `src/people/authenticator.rs`
 - `src/people/common_passwords.txt`
 - `src/people/device.rs`
@@ -1454,6 +1452,7 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/setup_link.rs`
 - `src/people/sign_in_name.rs`
 - `src/people/tests.rs`
+- `src/people/tests/agent_keys.rs`
 - `src/people/tests/getting_back_in.rs`
 - `src/people/tests/groups.rs`
 - `src/people/tests/home_folders.rs`
@@ -1473,20 +1472,23 @@ instance `list`, `add_person`, `invite_again`, `rename`, `set_admin`,
 `remove_person`, `make_reset_link`, `cancel_reset_link`, `remove_authenticator`,
 for an invite link `check_invite` and `join`, for a reset link `check_reset`,
 `prove_for_reset` and `finish_reset`, and for access to Vaults `vaults_of`,
-`vaults_of_the_shared_token`, `vaults_of_a_visitor`, `share_vault`,
+`vaults_of_agent`, `vaults_of_a_visitor`, `share_vault`,
 `stop_sharing_vault`, `own_added_vault`, `note_clone`, `cloned_into`, `owner_of`,
 `ready_to_own`, `give_vault`, `vault_removed`, `vault_came_back` and
 `vault_files_deleted`, `vault_forgotten`, for groups `add_group`,
 `rename_group`, `remove_group`, `put_in_group` and `take_out_of_group`, and for home
-folders `home_folders`, `home_of` and `prove_admin`), `Holder` (the person
+folders `home_folders`, `home_of` and `prove_admin`, and for agent keys `agent_behind`,
+`agent_with`, `make_key`, `change_key` and `cancel_key`), `Agent`, `NewKey`, `KeyChange`, `KeyVaults`,
+`MadeKey`, `ListedKey`, `NoticedKey`, `Holder` (the person
 or the group a grant is to), `AddedGroup`, `VaultAccess` (`reach`,
-`allows`, `reads`, `runs_the_instance`, `who_has_access`) with `Level`, `Need`, `Reach`,
+`allows`, `reads`, `runs_the_instance`, `who_has_access`, and for an agent `agent`,
+`may_change_notes`, `may_add_a_vault` and `may_change_settings`) with `Level`, `Need`, `Reach`,
 `Denied`, `WhoHasAccess` and `NamedVault`, `OwnPage`,
 `PeopleList`, `Added`, `OneTimeLink`, `Invited`, `Joining`, `GettingBackIn`, `Resetting`,
 `NewPassword`, `Standing`, `Actor` and `PersonRef`, `Caller`, `NewSignIn`,
 `Credentials`, `NewAuthenticator`, `Key`, `WrongCode`, `Refused`, `LONGEST_SIGN_IN`, and `print_fresh_setup_link` and `print_reset_link` for the
-commands on the server. On disk, in the state folder: `people.json`, `sign-ins.json` and
-`vault-access.json` (versioned, replaced whole in one step), `activity.jsonl` (one JSON object per
+commands on the server. On disk, in the state folder: `people.json`, `sign-ins.json`,
+`vault-access.json` and `agent-keys.json` (versioned, replaced whole in one step), `activity.jsonl` (one JSON object per
 line, only ever added to), `reset-links.json` (written by the command alone),
 `setup-link.txt` and `setup-link-fresh.txt`, all mode 0600, and the `people` section of `instance.json`, which says the people files
 were written once.
@@ -1571,11 +1573,9 @@ core and `VaultCollectionManagement` each ask it what the caller `Need`s, and tu
 Background work reads the Vaults without a core and has no actor. `reach` answers
 from memory at the moment of the question, so a grant that ended counts at once,
 also for an open event stream, which asks again before each event. An admin
-manages every Vault and reads one only as its owner or through a grant. The
-shared MCP token reads and manages all until #1042, and a demo's visitor reads
-all. `setup` makes the first admin the owner of every Vault listed, and so does the first
-start with owners on an instance that already has people, and a Vault
-the shared token connects is the first admin's. An owner is no grant, so
+manages every Vault and reads one only as its owner or through a grant. A
+demo's visitor reads all. `setup` makes the first admin the owner of every Vault listed, and so does the first
+start with owners on an instance that already has people. An owner is no grant, so
 `Refused::OwnsTheVault` keeps them in their own list. Removing a person ends their
 grants and leaves their Vaults without an owner, in the step that removes them.
 
@@ -1583,11 +1583,26 @@ Home folders (#1041, `homes.rs`) are on the person's record as `home_folder`, th
 the folder and never a path. It is the sign-in name the person was added under and no
 rename changes it. `make_homes_of_the_new` makes the folder in the step that adds the
 person, and `make_missing_homes` at the start, for everyone added while there was no
-people folder. `home_of` answers for the caller of a `VaultAccess`, and a shared token has
-the home of the first admin. A Vault's entry in `vault-access.json` has `cloned_into`, the
+people folder. `home_of` answers for the caller of a `VaultAccess`, and for an
+agent that is its person. A Vault's entry in `vault-access.json` has `cloned_into`, the
 folder Hatchdoor cloned a repository into for it, which counts only while the Vault is
 still on that folder. Removing a Vault ends its grants and keeps its owner on file, for
 when an admin brings it back. `give_vault` changes the owner and no other grant.
+
+Agent keys (#1042, `agent_keys.rs`) are in `agent-keys.json`, apart from the people because
+the moment of a key's last use is saved there, at most once a minute. `agent_behind` turns
+a presented secret into an `Agent`, which only this module makes, and counts as a use;
+`agent_with` finds one by the key's ID, for a transfer link it asked for, and does not.
+`vaults_of_agent` gives the same `VaultAccess` a person gets, bound to the key: `reach` is
+worked out at each question from the key and its person as they are then, the lower of the
+two levels, and nothing at all once the key is cancelled or has ended. It never manages
+and never adds a Vault until #1043, so `Denied::KeyNotAtThisLevel` is the refusal for both,
+and names the level the key has and the one it takes. Making a key, a higher level and
+wider Vaults ask for the proof above; `change_key` decides which change does. Each change
+is in the activity record with what the key could do before and after, and leaves a
+`Notice` like a changed password, also when an admin did it. Removing a person removes
+their keys in the step that removes them. A picked Vault its person does not reach is
+answered as one that does not exist when it is picked, and left out when keys are listed.
 
 Groups (#1040, `groups.rs`) are lists of people in `people.json`, so removing a person
 and taking them out of their groups is one write. An admin alone changes them; everyone
@@ -1611,17 +1626,18 @@ saved at most every ten minutes.
 **Consumers:** runtime composition (`AppState::people`, `--setup-link`, `--reset-link`), the Vault
 read, search, mutation and management cores (`VaultAccess`), Web
 authentication, `src/handlers/people.rs`, `src/handlers/own_page.rs`,
-`src/handlers/people_page.rs` and `src/handlers/groups.rs`.
+`src/handlers/people_page.rs`, `src/handlers/groups.rs`, `src/handlers/agent_keys.rs`,
+`src/handlers/transfer.rs` and `src/mcp/` (`Agent` and its `VaultAccess`).
 
 **Consumed dependencies:** `clock::Clock`, `home_folders::HomeFolders`, `InstanceStateStore` (the `people`
 section), `auth::constant_time_eq`, `folder_listing::is_plain_name` and
 `instance_state::is_invisible_format` for the sign-in name,
-`instance_state::clean_line` for the device, `auth::generate_bearer_token` for a
-code, `argon2`, `blake3`, `ring` (HMAC-SHA1), `qrcodegen`, `getrandom`,
+`instance_state::clean_line` for the device, `argon2`, `blake3`, `ring` (HMAC-SHA1), `qrcodegen`, `getrandom`,
 `unicode-normalization` and `chrono`.
 
 **Invariants:** no password and no sign-in code on disk or in a log, only
-fingerprints (Argon2id for a password, BLAKE3 for a random code); the setup link
+fingerprints (Argon2id for a password, BLAKE3 for a random code, an agent key's
+secret included, which only the answer that makes it holds); the setup link
 and the key of a person's authenticator app, in `people.json`, are the secrets
 kept readable, and never logged. A wrong name, a wrong
 password and a removed person get one answer after the same work. Damaged or
@@ -1660,9 +1676,9 @@ lets a signed-in person through and puts their `Actor` and their `VaultAccess`
 (#1039) among the request's extensions, as the two attachment guards do.
 `admit_a_visitor` leaves a demo visitor's `VaultAccess` there instead, and
 `require_admin`, behind `require_sign_in`, lets only an admin through to the
-instance settings, the model setup and the folders of the server. `require_sign_in_or_live_mcp_token` (attachment upload) and
-`require_sign_in_or_live_mcp_read_token` (asset read) also take the MCP bearer
-token. `refuse_changes_from_other_sites` stands in front of all of them.
+instance settings, the model setup and the folders of the server. `require_sign_in_or_agent_key` (attachment upload) and
+`require_sign_in_or_reading_key` (asset read) also take an
+agent key. `refuse_changes_from_other_sites` stands in front of all of them.
 `actor_of` answers who a request's cookie belongs to, for the public manual
 routes (`src/handlers/docs.rs`), which show private pages without gating the
 route, and for `GET /api/v1/session`. Crate-internal: `presented_device_marks`
@@ -1680,19 +1696,20 @@ its own or an address.
 
 Every authentication `401` Hatchdoor sends carries `X-Hatchdoor-Auth: required`
 (`AUTH_REQUIRED_HEADER`), which a refused sign-in (`src/handlers/people.rs`), the
-private manual pages and MCP's token gate (`src/mcp/auth.rs`) reuse, so the web
+private manual pages and MCP's key gate (`src/mcp/auth.rs`) reuse, so the web
 app can tell its own refusals from a sign-in proxy's `401` (#812). A `401`
 without it is never Hatchdoor's.
 
-Both attachment guards bind the MCP token from the current runtime snapshot
-instead of retaining a token captured at startup, so disabling MCP at runtime
-immediately revokes that credential; a sign-in is independent of MCP state in
-both. The upload guard accepts the MCP token only while MCP *and* MCP writes
-are enabled, so a write-mode disable revokes upload capability. The asset-read
+Both attachment guards ask People and access for the agent behind the key on
+every request and read the two switches from the current runtime snapshot, so a
+cancelled key and MCP switched off count at once; a sign-in is independent of MCP state in
+both. The upload guard accepts a key only while MCP *and* MCP writes
+are enabled, so a write-mode disable revokes upload capability; whether the key may
+change that Vault is the mutation core's to say. The asset-read
 guard accepts it whenever MCP is enabled, so that `get_attachment`'s default
 `download_url` is fetchable by the client that holds it (#176).
 
-Admission on the MCP token is **not** equivalent to a sign-in, and two
+Admission on an agent key is **not** equivalent to a sign-in, and two
 constraints carried by the read guard are what keep it from widening that
 credential's reach. Over `/mcp` an MCP client reading attachment
 bytes is bounded by `HATCHDOOR_MCP_MAX_BASE64_BYTES` and by #171's tool quota
@@ -1705,7 +1722,7 @@ with `Retry-After` when exhausted, and (b) carries the `McpAssetRead` request
 extension, which `vault_content.rs`'s asset handler reads to apply
 `max_base64_bytes` as the response ceiling before the file is buffered. A
 signed-in request carries no such extension and keeps the route's own bound.
-The MCP token is header-only on both, keeping it out of the request trace span.
+The key is header-only on both, keeping it out of the request trace span.
 
 `refuse_changes_from_other_sites` is layered over every route except `/mcp`
 outside demo mode. It answers `403` to anything but `GET`, `HEAD` and `OPTIONS`
@@ -1717,7 +1734,8 @@ header passes and still needs a credential.
 **Consumers:** `server.rs`, protected HTTP routes, `src/handlers/people.rs`,
 `src/handlers/docs.rs`, and `mcp/auth.rs` (`presented_bearer`).
 
-**Consumed dependencies:** People and access (`PeopleAccess::actor` and `vaults_of`),
+**Consumed dependencies:** People and access (`PeopleAccess::actor` and `vaults_of`, and
+for a key `agent_behind` and `vaults_of_agent`),
 `handlers/people.rs` for who a request came from and the words of a refusal, live
 runtime configuration and `McpConfig` parsing for per-request attachment
 authorization and for `HATCHDOOR_PUBLIC_URL`.
@@ -1736,7 +1754,7 @@ trace span (ADR-27). Transfer links are redeemed on their own routes, not
 through these guards.
 
 **Invariants:** a guard decides nothing about a person: it asks People and
-access. Constant-time token comparison, no credential in a log, no credential
+access, which finds a sign-in and a key by fingerprint. No credential in a log, no credential
 in an address other than a transfer link's.
 
 **Validation:** `cargo test auth` and server/router tests.
@@ -1748,26 +1766,26 @@ in an address other than a transfer link's.
 **Owned paths:** `src/transfer_link.rs`.
 
 **Public contract:** `TransferLinks` (one instance in `AppState`, built by
-`with_clock` on the instance's clock), with `key`,
+`with_clock` on the instance's clock), with
 `mint_download`, `mint_upload`, `mint_note_replace`, `verify_download`,
-`redeem_upload`, and `redeem_note_upload`; `SigningKey`, `MintedLink`, `Grant`,
+`redeem_upload`, and `redeem_note_upload`; `MintedLink`, `Grant`,
 `RedeemedLink`, `NoteUploadRule`, `LinkRefusal` (and its stable `code`s), `LINK_LIFETIME`,
 `SIGNATURE_PARAM`, and `link_path`. A link is an absolute URL on the
 Vault-scoped `/transfers/{*path}` route, its path spelled by `link_path`
 (trimmed, `.` and empty segments dropped, because a client removes `.`
-segments before sending; #586), whose query carries `expires`, for uploads
+segments before sending; #586), whose query carries `expires`, `agent_key`, the ID
+of the key that asked for it, which opens nothing (#1042), for uploads
 `overwrite` and `nonce`, for a link that replaces a note
 `expected_content_hash`, and a BLAKE3 keyed-hash `signature` over the Vault ID,
-the relative path, the expiry, and the grant. A replacing note link is its own
+the relative path, the expiry, the key's ID, and the grant. A replacing note link is its own
 grant (`Grant::ReplaceNote`), so an attachment link signs and parses exactly as
 it did before ADR-32. `redeem_note_upload` answers `NoteUploadRule::Create` for
 a plain non-overwriting upload link and `Replace` with the signed hash for a
 replacing one, and refuses a plain overwriting link; `redeem_upload` refuses a
-replacing note link. `key` derives the
-`SigningKey` one request works under from the in-memory master key, the MCP
-token's revision, and the token the request was admitted on, so a tool call
-admitted on a token that has since rotated mints links the new token will not
-accept. See ADR-27 and ADR-32.
+replacing note link. `verify_download` and both redemptions give back the key's ID, and
+`handlers/transfer.rs` asks People and access what that key can do now, so a link stops
+with its key and is refused like any other call on a Vault the key lost (ADR-59
+decision 12). See ADR-27 and ADR-32.
 
 Since #570 (ADR-49) `mint_upload` and `mint_note_replace` take the asking client's name, and both redemptions answer a `RedeemedLink` carrying the link's rule and that name. Since #598 both take an `UploadRequest`, the client's name and the `commit_summary` the minting call gave, and `RedeemedLink` carries the summary next to the name. Both are kept in memory by nonce until the link is redeemed or expires, and never enter the URL, the `Grant` or the signature. `None` means none was given or the link is no longer remembered.
 
@@ -1777,8 +1795,7 @@ form's named target through `link_path`; `src/auth.rs` redacts
 `SIGNATURE_PARAM` from the request trace span.
 
 **Consumed dependencies:** `Clock` for the moment a link expires,
-`RuntimeConfig::value_revision` for the MCP token's revision, `vault_read::encode_relative_path` for the per-segment path encoding,
-and `auth::constant_time_eq`.
+`vault_read::encode_relative_path` for the per-segment path encoding.
 
 **Coordination paths:** `src/app_state.rs` (the field), `src/lib.rs`,
 `src/server.rs` (the `/transfers/{*path}` route and the span's `traced_uri`),
@@ -1790,14 +1807,14 @@ that drops every event from the `rmcp` target tree below info whatever
 
 **Invariants:** a link names one Vault and one path and one direction and is
 refused for anything else; it expires five minutes after minting, checked when
-the transfer starts; the signing key is random, held only in memory, and bound
-to the MCP token's revision and value, so a restart or any token change
-(including back to an old value) strands every link; a link is always
+the transfer starts; the signing key is random and held only in memory,
+so a restart strands every link; a link names the agent key behind it and the
+signature covers that name, so nobody can point it at another key; a link is always
 absolute, and minting is refused when there is no address to build it on;
 no link credential reaches a log; an upload link is spent by its first
 redemption; no link replaces a note without the expected content hash signed
 into it at minting (ADR-32); this module never decides whether MCP or write
-mode is on, which the redeeming adapter re-reads per request.
+mode is on, nor what a key can do, which the redeeming adapter asks per request.
 
 **Validation:** `cargo test transfer_link`, `cargo test transfer` in the server
 router tests, followed by the full backend checks.
@@ -3248,9 +3265,9 @@ pages read the Vaults, the people and the groups again, so a door calls these an
 Since #1041 a caller names where a Vault is with a `DescribedSource`, the registry's
 `VaultSource` with two differences: `new_folder` asks for an empty folder, and the paths of
 the others are optional. `create` places it (`placing.rs`). `new_folder` and `managed_git`
-go into the caller's home folder, and only an admin, or the shared token inside the mount,
-connects a folder that is there. Without a people folder `new_folder` is refused with
-`no_people_folder`, and an admin's or an agent's `managed_git` goes into the state folder
+go into the caller's home folder, and only an admin
+connects a folder that is there. An agent key adds none until #1043 (`may_add_a_vault`). Without a people folder `new_folder` is refused with
+`no_people_folder`, and an admin's `managed_git` goes into the state folder
 as in 2.x. A clone in a home folder is listed as `existing_git`, with `downloaded: true` in
 the `VaultSummary`. For an owner who is not an admin the summary and every refusal leave
 out the path, and an edit of theirs that sends one is refused.
@@ -4492,6 +4509,7 @@ vault_runtime`.
 - `src/handlers/mod.rs`
 - `src/handlers/api.rs`
 - `src/handlers/assets.rs`
+- `src/handlers/agent_keys.rs`
 - `src/handlers/demo_analytics.rs`
 - `src/handlers/diagnostics.rs`
 - `src/handlers/docs.rs`
@@ -4566,7 +4584,8 @@ ignored. The upload is written with the origin `WriteOrigin::mcp` of the client 
 request: MCP disabled refuses every link (`mcp_disabled`), write mode off every
 upload (`mcp_write_disabled`), and a link that does not verify is `403` with
 `transfer_link_invalid`, `transfer_link_expired`, or `transfer_link_spent`. The
-routes sit outside the bearer and sign-in guards, which they leave unchanged.
+routes sit outside the key and sign-in guards. The upload routes ask for both switches again once
+an agent's file is in, since a large one takes a while.
 `folders.rs` serves `GET /api/v1/folders?path=` over the folder listing on the
 blocking pool, behind a sign-in and refused with
 `403 demo_read_only` in demo mode; its refusals are `400 folder_outside_root`,
@@ -4614,10 +4633,10 @@ the exact report as text, and since #478 the time of the last report sent),
 and `external_search_model` (#829, `ModelSetup::external_report`) only when
 one is set. A save reconciles `AppState::usage_report`
 before it answers, so the response to the save that turns the report on
-already carries the new install ID. MCP enablement and its bearer token validate together
-against one prospective snapshot, so an invalid combination saves nothing and
-reports field errors. Its candidate-token
-endpoint is `no-store`; the ordinary settings document never exposes secret
+already carries the new install ID. A save that changes either agent switch
+(`HATCHDOOR_MCP_ENABLED`, `HATCHDOOR_MCP_WRITE_ENABLED`) asks People and access for the
+admin's proof first (`proof` in the body, ADR-59 decision 7) and saves nothing without
+it. The ordinary settings document never exposes secret
 values. A save whose consequence needs consent (a reindex, initializing local
 history, or downgrading away from remote versioning) is refused with `409` and
 a machine-readable `confirmation_required` consequence — the server is the
@@ -4632,10 +4651,10 @@ rebuild: each Vault reports its own rebuild (`stale` with `index_turn`
 `running` when it was already searchable, `indexing` when it was not) and keeps serving
 reads from its previous snapshot until its new one is published, and a
 disabled Vault has no active runtime so it is not queued.
-A save that flips
-`HATCHDOOR_MCP_WRITE_ENABLED` — the only setting that adds or removes tools
-from the advertised catalogue — broadcasts
-`AppState::mcp_tools_changed` so subscribed MCP sessions re-list; a
+A save that flips one of the two agent switches broadcasts
+`AppState::mcp_tools_changed`, as does a key that is changed or cancelled and a person who is
+removed. A subscribed MCP session then ends with its key, or tells its agent to list the
+tools again when that agent's own list changed; a
 layer-marker change does not, because no tool schema is derived from it.
 Every save takes one path: the legacy versioning-task lifecycle branch (stop
 the task, preflight the repository, respawn) went with the task itself in
@@ -4734,8 +4753,8 @@ wikilinks only sees exactly what it saw before, and the batch cap counts all
 three target lists), `GET .../assets/{*path}` (serving both embedded
 assets and imported attachments, which share one containment rule; mounted
 outside `vaults_v1`'s sign-in-only gate, under
-`require_sign_in_or_live_mcp_read_token`, so `get_attachment`'s advertised
-`download_url` is fetchable with the MCP credential), and `GET
+`require_sign_in_or_reading_key`, so `get_attachment`'s advertised
+`download_url` is fetchable with an agent key), and `GET
 .../stats/detail` (#137's rich per-Vault statistics report). Every route but
 the last always inspects the requested Vault's authoritative Markdown
 directory through `VaultReadCore`, never the disposable cache; `stats/detail`
@@ -4792,7 +4811,7 @@ application API in the same change (#101): `POST .../notes`, `PUT
 .../notes/{slug}`, `PATCH .../notes/{slug}/rename|move|move-rename|archive`,
 `DELETE .../notes/{slug}`, `POST .../undo-delete` (#848: `{trashed_path}`, the note-write response),
 `POST .../attachments` (mounted separately from the
-rest of this group so it can also accept a live MCP bearer token, mirroring
+rest of this group so it can also accept an agent key, mirroring
 the retired `/api/attachment` route), and `GET .../write-capabilities`, whose
 payload is `{vault_id, enabled, atomic_compare_and_swap, atomic_swap_warning_index, warnings}`. The
 `atomic_compare_and_swap` field and one matching `warnings` sentence say that
@@ -5090,14 +5109,13 @@ and `2025-11-25`; older revisions are not negotiated.
 Once #170 lands, the modern surface advertises `tools.listChanged: true`
 honestly: modern clients receive tool-list change events via
 `subscriptions/listen` backed by the existing `mcp_tools_changed` broadcast,
-capped at four live subscriptions per bearer token (`subscriptions.rs` owns
-the per-token registry and the validated-token request extension, which
-`call_tool` also uses as the token a transfer link is signed under, #587), with
+capped at four live subscriptions per agent key (`subscriptions.rs` owns
+the per-key registry) and closed when the key stops, with
 acknowledgment, subscription metadata, rmcp SSE keep-alives, and disconnect
 cancellation. The legacy handshake keeps advertising `tools.listChanged:
 false`, so legacy clients continue reissuing `tools/list`. Layered resource protection (#171) exempts protocol/discovery/
-list handling from the tool quota, limits tool calls to 120/minute/token and
-concurrency to eight ordinary / two expensive searches, rejects over-limit
+list handling from the tool quota, limits tool calls to 120/minute for each agent key and
+concurrency, for all keys together, to eight ordinary / two expensive searches, rejects over-limit
 requests with HTTP 429 + `Retry-After`, and is explicitly disableable by
 configuration (`HATCHDOOR_MCP_RATE_LIMITS_ENABLED`; `limits.rs` owns the quota
 window, the concurrency pools, the legacy session caps (#632), and the POST
@@ -5195,8 +5213,7 @@ link's redemption runs through the same asset handler under the same byte
 ceiling and tool budget as an MCP-admitted asset read, so it cannot reach an
 attachment `get_attachment` would refuse. `get_attachment_import_config`
 recommends the transfer link (`create_upload_link`) first, keeps the
-bearer-token multipart route as the `alternative` for clients that hold the
-token, and `import_attachment` as the base64 fallback, and says that a `.md`
+multipart route as the `alternative` for clients that hold their key, and `import_attachment` as the base64 fallback, and says that a `.md`
 target on the transfer link imports a note, the only method that takes one.
 `update_frontmatter` is a
 write tool over `vault/write`'s shallow top-level YAML merge primitive
@@ -5235,18 +5252,20 @@ adapter is consumed: since #188 no file under `src/mcp/` imports
 **Coordination paths:** `src/server.rs`, domains exposed as tools, and
 documentation describing agent behavior.
 
-**Invariants:** MCP is disabled by default, uses its own token, validates
+**Invariants:** MCP is disabled by default, takes agent keys and no sign-in, validates
 Origins, and keeps read-only access credentialed (ADR-09); the wire transport
 itself is rmcp-owned rather than hand-implemented, and the advertised revision
 set stays narrowed to `2026-07-28` + `2025-11-25` (ADR-17). Per-request security
-ordering is preserved across the swap: enabled check → token-configured check →
-Origin allowlist → constant-time bearer compare → protocol-version header.
+ordering is preserved across the swap: enabled check →
+Origin allowlist → the agent behind the key (`PeopleAccess::agent_behind`) →
+protocol-version header. Every tool gets that agent's `VaultAccess`, and
+`tools/list` leaves out what its level can never do.
 The bearer credential is parsed by `auth::presented_bearer`, shared with the web
 gates, so the scheme name is case-insensitive (#629).
-The MCP bearer token is accepted by the multipart attachment endpoint only while
-MCP *and* MCP write mode are both live-enabled, checked per request; token
+An agent key is accepted by the multipart attachment endpoint only while
+MCP *and* MCP write mode are both live-enabled, checked per request; key
 changes, write enablement, Origins, and attachment limits apply to the next
-request, and attachment authorization never retains a rotated MCP token.
+request, and attachment authorization never outlives the key.
 Recording the last agent keeps only the client's `title` (or `name` when it
 has none) and the time, never fails or slows the call (a due save runs on a
 blocking task), and the record is never offered back over MCP (#426).
@@ -5935,6 +5954,8 @@ not verify Rust-to-TypeScript wire compatibility.
 - `frontend/src/features/signing-in/looks.ts`
 - `frontend/src/features/signing-in/deviceWords.ts`
 - `frontend/src/features/signing-in/ownPage.ts`
+- `frontend/src/features/signing-in/ownParts.ts`
+- `frontend/src/features/signing-in/FormButtons.tsx`
 - `frontend/src/features/signing-in/signing-in.css`
 - `frontend/src/lib/appCovered.ts`
 - `frontend/src/lib/appPerson.ts`
@@ -5944,15 +5965,16 @@ not verify Rust-to-TypeScript wire compatibility.
 right now", as `GET /api/v1/session` answers); `SetupRoute`, the page `/setup`
 that a setup link opens; `InviteRoute`, the page `/invite` that an invite link
 opens (#1037), and `ResetRoute`, the page `/reset` that a reset link opens (#1038),
-which both ask first when somebody else is signed in (`SentLink`); `YourSignIn`, the "Your sign-in" page in Settings, whose
-parts are at `?page=you&open=<part>`; `SinceLastVisit`, the dialog at the next
+which both ask first when somebody else is signed in (`SentLink`); `YourSignIn`, the "Your sign-in and agent keys" page in Settings, whose
+parts are at `?page=you&open=<part>` (`ownParts.ts`), the agent keys of Agent keys UI
+among them; `SinceLastVisit`, the dialog at the next
 visit, which shows What's new, its child, only once there is nothing to ask.
 `ownPage.ts` is the one client of `/api/v1/me` and holds the one copy both of
 them show. `useProof` with `ProofField`, `ProvedDialog` and `ProofDialog` ask for
 the proof, for every later change that needs one. `useFirstWayIn` with
 `FirstWayIn` is the choice of a password and an authenticator app, for the setup,
-an invite and a reset link. For `features/people/` and `features/vault-access/`: `ProvedDialog`, `ErrorLine`, `ListOf`,
-`joinNames`, `useStillHere`, `takeBack` (what the notice kept by `say` undoes, #1040), `useOwnPage`, `loadOwnPage`, `say`, `send`, `readSession`, `Refusal` and
+an invite and a reset link. For `features/people/`, `features/vault-access/` and `features/agent-keys/`: `ProvedDialog`, `FormButtons`, `lastUsed`, `onDay`, `ErrorLine`, `ListOf`,
+`joinNames`, `useStillHere`, `takeBack` (what the notice kept by `say` undoes, #1040), `useOwnPage`, `useOwnPageAsRead`, `loadOwnPage`, `say`, `send`, `readSession`, `Refusal` and
 `NOT_REACHED`. `useAmAdmin` tells the app whether the reader is an admin, `null`
 until the server said so; `App.tsx` reads the session again when the Vault list
 disagrees (#1039). `signInApi.ts` is the one client of the sign-in routes and owns
@@ -5966,13 +5988,14 @@ drawing of adding an authenticator app, for setup and for a sign-in (#1035).
 
 **Consumers:** `App.tsx` (`SignedOutPage`, `SetupRoute`, `InviteRoute`, `ResetRoute` and `SinceLastVisit`, with `KeptEdit`, `lastSignedInAs` and
 `readSession`),
-`features/settings/SettingsPage.tsx` (`YourSignIn`), `features/people/`, and for `lib/appPerson.ts`
+`features/settings/SettingsPage.tsx` (`YourSignIn`), `features/settings/settingsApi.ts` (`send`), `features/people/`,
+Agent keys UI, the First-run checklist, and for `lib/appPerson.ts`
 `App.tsx`, `lib/writeDrafts.ts`, `api/api.ts` and `NotePage.tsx`.
 
 **Consumed dependencies:** `api/api.ts`, `lib/reloadGuard.ts` (`HeldEdit`),
 `lib/clipboard.ts`, `lib/storage.ts`, `app/constants.ts`,
 `hooks/useIsMobile.ts`, Shared UI and `components/Brand.tsx`, the Help
-reader's links, and Settings' `SettingsModal`, `SettingsPart`, `KeptNotice`, `OpenLine`, `SettingsLine`, `formatWhen`
+reader's links, Agent keys UI (the pages of a person's own keys), and Settings' `SettingsModal`, `SettingsPart`, `KeptNotice`, `OpenLine`, `SettingsLine`, `formatWhen`
 and form classes.
 
 **Invariants:** the code of a setup, invite or reset link stays behind the `#` of the
@@ -6031,10 +6054,10 @@ Vaults a removed person leaves without an owner, and #1040 the groups.
 person's page at `&person=<id>` and a group's at `&group=<id>`, which lead back to the
 table of who can open what with `&from=access`; `usePeople`, the people and the groups, for
 the count in the index of Settings and for Vault access, with `ListedPerson` and
-`ListedGroup`, and `loadPeople`. `people.ts` is the one client of `/api/v1/people` and
+`ListedGroup`, and `loadPeople`; for Agent keys UI `Chips`, `changePeople` and `timeLeft`. `people.ts` is the one client of `/api/v1/people` and
 `/api/v1/groups` and holds the one copy of the list, read again after every change.
 
-**Consumers:** `features/settings/SettingsPage.tsx` and `features/vault-access/`.
+**Consumers:** `features/settings/SettingsPage.tsx`, `features/vault-access/` and Agent keys UI.
 
 **Consumed dependencies:** `api/api.ts`, `lib/clipboard.ts`, `vaults/` and Vault access
 UI's words for the Vaults a removal leaves without an owner and its account of who loses
@@ -6055,6 +6078,58 @@ stylesheet), `src/handlers/people_page.rs`, `src/handlers/groups.rs`.
 `frontend/src/test/peopleServer.ts`), `Groups.test.tsx` (against
 `frontend/src/test/sharingServer.ts`), `SettingsPage.test.tsx`, and full frontend
 checks.
+
+### Agent keys UI
+
+**Status:** Added by #1042.
+
+**Kind:** product capability/adapter.
+
+**Owned paths:**
+
+- `frontend/src/features/agent-keys/index.ts`
+- `frontend/src/features/agent-keys/agentKeys.ts`
+- `frontend/src/features/agent-keys/agentApps.ts`
+- `frontend/src/features/agent-keys/keyForm.ts`
+- `frontend/src/features/agent-keys/usedWhen.ts`
+- `frontend/src/features/agent-keys/useKeyVaults.ts`
+- `frontend/src/features/agent-keys/KeyBlock.tsx`
+- `frontend/src/features/agent-keys/KeyLines.tsx`
+- `frontend/src/features/agent-keys/KeyFields.tsx`
+- `frontend/src/features/agent-keys/KeyPages.tsx`
+- `frontend/src/features/agent-keys/CancelKey.tsx`
+- `frontend/src/features/agent-keys/EveryonesKeys.tsx`
+- `frontend/src/features/agent-keys/AgentSwitch.tsx`
+- `frontend/src/features/agent-keys/agent-keys.css`
+
+**Public contract:** `OwnKeys`, `MakeKey` and `ChangeKey`, the keys on a person's own page
+and the forms behind them; `KeysOf`, somebody's keys on their page for an admin, and
+`EveryonesKeys`, all of them on Agent access (MCP); `AgentSwitch`, one of the two switches
+over every key, with the question that asks for the proof; `KeyBlock`, a new key with what
+to paste for each agent app; `KeyNotice`, `Pill`, `usedWhen`, `useNamesOf`, `isHeld` and
+`endsIn` for the pages that name a key. `agentKeys.ts` is the one client of the two
+`agent-keys` routes, and `agentApps.ts` the one place with the text for each agent app.
+
+**Consumers:** Signing in (the own page and the notice at the next visit), People and groups
+(a person's page), `features/settings/SettingsPage.tsx`, and the First-run checklist.
+
+**Consumed dependencies:** `api/api.ts`, `lib/clipboard.ts`, `vaults/` for the names of
+Vaults, Signing in's own page, proof and request helpers, People and groups' list and chips,
+and Settings' page frame, modal, line and form classes.
+
+**Invariants:** a secret is held in the state of the page that made it and nowhere else, and
+is gone when that page closes. What a key does is the server's to say; the page only
+repeats it, and says which of the two switches holds it back. The screens follow section
+46 of the design system.
+
+**Coordination paths:** `YourSignIn.tsx`, `PersonPage.tsx`, `SettingsPage.tsx`, `App.css`
+(which imports the stylesheet), `src/handlers/agent_keys.rs`, and the client examples in the
+manual's *Connect your agent*. `agentApps.ts` writes the key into the text to paste, where the
+manual has a placeholder and, for Codex, an environment variable.
+
+**Validation:** `OwnKeys.test.tsx` (against `frontend/src/test/ownPageServer.ts`),
+`EveryonesKeys.test.tsx` (against `frontend/src/test/peopleServer.ts`),
+`SettingsPage.test.tsx`, and full frontend checks.
 
 ### Vault access UI
 
@@ -6714,15 +6789,12 @@ the visit. Its four steps tick themselves from real state: a Vault exists
 (always done, chosen on the startup screen), an agent has connected while MCP
 is on (step 3, polling `GET /api/settings` every 5 seconds while MCP is on and
 no agent has connected), and a search in this browser found something (step
-4). "Connect an agent" generates a password through
-`POST /api/settings/mcp-token/generate` and sends one `PATCH /api/settings`
-turning `HATCHDOOR_MCP_ENABLED` on and `HATCHDOOR_MCP_WRITE_ENABLED` off,
-leaving any key the configuration file holds untouched, and refuses outright
-when the configuration file holds MCP off or writes on; the password stays in
-the component and is shown once, inside a ready-made config for Claude Code,
-Codex, OpenClaw, Hermes or a generic client, addressed at
-`HATCHDOOR_PUBLIC_URL` or the page's own origin plus `/mcp`. "Make a new
-password" replaces it the same way. An optional row toggles
+4). "Connect an agent" asks for a name for the key and the code from the phone
+(#1042). `connectAgent` turns `HATCHDOOR_MCP_ENABLED` on when it is off, then
+makes a key at read over every Vault for the person who is signed in, and
+Agent keys UI's `KeyBlock` shows it once with what to paste. It leaves
+`HATCHDOOR_MCP_WRITE_ENABLED` alone, since the key only reads, and says so when
+the configuration file holds MCP off. An optional row toggles
 `HATCHDOOR_UPDATE_CHECK_ENABLED`, off by default, and a second one below it
 toggles `HATCHDOOR_USAGE_REPORT_ENABLED` (#479, ADR-45), also off by default;
 each saves its own key alone, and a key the configuration file holds shows as
@@ -6733,8 +6805,8 @@ a dismissal then holds for the visit only.
 contract (the same requests Settings sends, unchanged), the What's new
 endpoint's `fresh_install` (#424), the settings response's `last_agent`
 (#426), Settings' public entry `features/settings/index.ts` (`FolderPicker`,
-`createVault`, `folderSource`, `formatWhen`, `patchSettings` and
-`generateMcpTokenCandidate`), the Vault collection client's
+`createVault`, `folderSource`, `formatWhen` and `patchSettings`), Agent keys UI
+(`makeKey`, `KeyBlock`), Signing in's proof, the Vault collection client's
 `fetchRegistryRevision`, `lib/storage.ts`'s safe accessors,
 and the Help reader's `ContextualHelpLink` and `CONTEXTUAL_HELP`. It borrows
 Settings' `.settings-btn`, `.settings-row`, `.settings-segmented`,
@@ -6748,10 +6820,10 @@ something, and passes `onOpenSetupChecklist` to `HelpProvider`), `App.css`,
 and the Help reader's `HelpProvider.tsx`/`HelpPanel.tsx` (the entry).
 
 **Invariants:** never shown in demo mode and never shown on its own to an
-upgraded install; the one-click connect never turns MCP writes on; the usage
+upgraded install; the key the checklist makes only reads, and it never turns MCP writes on; the usage
 report switch is never on by default and never follows the update-check
 switch; the
-password is never stored in the browser; a storage failure never breaks the
+key is never stored in the browser; a storage failure never breaks the
 app.
 
 **Validation:** `npx vitest run src/features/first-run
@@ -7809,9 +7881,9 @@ another), `createVault`,
 `folderSource`, `CopyLine` (one line to copy, in a dialog), `NoHomeFolders` (what an admin does about a server with no place for home
 folders, #1041), `useLayoutSettings` with its `SidebarSections` and
 `NoteWidth` types, `ALL_SIDEBAR_SECTIONS` and `DEFAULT_NOTE_WIDTH`, and `settingsApi.ts`'s `patchSettings` and
-`generateMcpTokenCandidate`, the one definition of the `PATCH /api/settings`
-and `POST /api/settings/mcp-token/generate` requests that the Settings page and
-the First-run checklist both send; the What's new pop-up sends the first for
+`switchAgents`, the one definition of the `PATCH /api/settings` request that the Settings page and
+the First-run checklist both send, the second for one of the two agent switches, with the
+proof; the What's new pop-up sends the first for
 its usage report switch (ADR-48). A save the server accepts dispatches
 `SETTINGS_SAVED_EVENT` on `window`. `layoutSettings.ts`'s
 `useLayoutSettings` (#684, #698) is the shell's read of the Layout section:
@@ -8376,7 +8448,7 @@ packet scope:
   after a Cargo release that changes that layout.
   `scripts/conformance.mjs`, started by `just conformance` (#617), runs the
   pinned MCP conformance suite against the dev server through a proxy that
-  adds the bearer token, restarting the backend through `just
+  adds the dev helpers' agent key, restarting the backend through `just
   dev-restart-backend` with `HATCHDOOR_MCP_ENABLED` and
   `HATCHDOOR_MCP_WRITE_ENABLED` set for each posture. It reads the revisions
   from `SUPPORTED_PROTOCOL_VERSIONS` in `src/mcp/config.rs` with a pattern, so

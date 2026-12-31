@@ -35,6 +35,8 @@ pub struct OwnPage {
     pub proved_until: Option<String>,
     /// This device first, then the one used last.
     pub sign_ins: Vec<OwnSignIn>,
+    /// In the order they were made.
+    pub agent_keys: Vec<ListedKey>,
     /// What happened since the person was last here, oldest first.
     pub notices: Vec<OwnNotice>,
 }
@@ -93,6 +95,9 @@ pub struct OwnNotice {
     /// The same for two notices about one device. Its kind and address do not
     /// tell that: behind a proxy every address is the proxy's.
     pub device_id: String,
+    /// The agent key it is about, as it was then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<NoticedKey>,
     #[serde(flatten)]
     pub device: Device,
 }
@@ -184,6 +189,7 @@ impl PeopleAccess {
                         .map(|made| written_time(made + LONGEST_SIGN_IN)),
                 })
                 .collect(),
+            agent_keys: records.listed_keys_of(&person.id, now),
             notices: person
                 .notices
                 .iter()
@@ -197,6 +203,10 @@ impl PeopleAccess {
                     at: notice.at.clone(),
                     by: notice.by.clone(),
                     device_id: public_id(&notice.on),
+                    key: notice.key.clone().map(|key| NoticedKey {
+                        vaults: records.shown_picks(&key.vaults, &person.id),
+                        ..key
+                    }),
                     device: Device::of(&notice.from),
                 })
                 .collect(),

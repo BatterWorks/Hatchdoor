@@ -20,7 +20,7 @@ pub enum Level {
 
 impl Level {
     /// As the web app says it.
-    fn in_words(self) -> &'static str {
+    pub fn in_words(self) -> &'static str {
         match self {
             Self::Read => "read",
             Self::ReadWrite => "read and write",
@@ -82,6 +82,9 @@ pub enum Denied {
     Unreachable,
     /// They reach it, at this level, and the operation needs more.
     NotAtThisLevel { has: Level, needs: Need },
+    /// The same for an agent, which has the lower of its key's level and what
+    /// its person has there.
+    KeyNotAtThisLevel { key: Level, has: Level, needs: Need },
 }
 
 impl std::fmt::Display for Denied {
@@ -101,8 +104,33 @@ impl std::fmt::Display for Denied {
                 "You have {} on this Vault, and that needs read and write.",
                 has.in_words()
             ),
+            Self::KeyNotAtThisLevel {
+                key,
+                needs: Need::Manage,
+                ..
+            } => formatter.write_str(&key_stops_short(*key, "manage")),
+            Self::KeyNotAtThisLevel { key, has, .. } if has < key => write!(
+                formatter,
+                "This agent key has {}, and its person has only {} on this Vault. That needs read and write.",
+                key.in_words(),
+                has.in_words()
+            ),
+            Self::KeyNotAtThisLevel { key, .. } => write!(
+                formatter,
+                "This agent key has {}, and that needs read and write.",
+                key.in_words()
+            ),
         }
     }
+}
+
+/// Why an agent cannot do what takes a level above those a key can have.
+fn key_stops_short(key: Level, needs: &str) -> String {
+    format!(
+        "This agent key has {}, and that needs {needs}, which no agent key can have yet. A person \
+         does it in the web app.",
+        key.in_words()
+    )
 }
 
 /// Who asks something of a Vault, checked at the door. Only this module makes
@@ -115,14 +143,20 @@ pub struct VaultAccess {
 }
 
 #[derive(Clone)]
-enum Who {
+pub(super) enum Who {
     Person(Actor),
-    /// Whoever holds the shared MCP token, which opens and manages every
-    /// Vault until agent keys replace it (#1042).
-    SharedToken,
+    /// An agent, which does no more than `most` whatever its key says: while
+    /// agents may not change notes, that is reading (ADR-59 decision 7).
+    Agent {
+        agent: Agent,
+        most: Level,
+    },
     /// Anyone on a demo, which publishes the reads of every Vault it serves
     /// (ADR-63).
     Visitor,
+    /// Whoever a test of another module needs.
+    #[cfg(test)]
+    Everything,
 }
 
 /// What someone can do with one Vault.
@@ -236,9 +270,18 @@ impl PeopleAccess {
         self.asked_by(Who::Person(actor.clone()), caller.came_from())
     }
 
-    /// What the shared MCP token reaches. The door checked the token.
-    pub fn vaults_of_the_shared_token(&self) -> VaultAccess {
-        self.asked_by(Who::SharedToken, CameFrom::default())
+    /// What `agent` reaches. `may_change` is whether agents may change notes
+    /// on this instance at all.
+    pub fn vaults_of_agent(&self, agent: &Agent, may_change: bool) -> VaultAccess {
+        let who = Who::Agent {
+            agent: agent.clone(),
+            most: if may_change {
+                Level::ReadWrite
+            } else {
+                Level::Read
+            },
+        };
+        self.asked_by(who, CameFrom::default())
     }
 
     /// What anyone reaches on a demo.
@@ -246,7 +289,7 @@ impl PeopleAccess {
         self.asked_by(Who::Visitor, CameFrom::default())
     }
 
-    fn asked_by(&self, who: Who, from: CameFrom) -> VaultAccess {
+    pub(super) fn asked_by(&self, who: Who, from: CameFrom) -> VaultAccess {
         VaultAccess {
             people: self.clone(),
             who,
@@ -320,10 +363,8 @@ impl PeopleAccess {
         .await
     }
 
-    /// Whoever added a Vault owns it. One that an agent added with the shared
-    /// token is the first admin's, whose token that is (ADR-59), and setup
-    /// gives them every Vault there is before it. `cloned_into` is as on
-    /// [`VaultOnFile`].
+    /// Whoever added a Vault owns it, and what an agent adds is its person's.
+    /// `cloned_into` is as on [`VaultOnFile`].
     pub async fn own_added_vault(
         &self,
         access: &VaultAccess,
@@ -331,7 +372,7 @@ impl PeopleAccess {
         cloned_into: Option<PathBuf>,
     ) -> Result<(), Refused> {
         self.change_access(access, move |records, act| {
-            let owner = act.who.adds_for(records);
+            let owner = act.who.adds_for();
             if owner.is_some() || cloned_into.is_some() {
                 let on_file = records.vault_mut(vault.id);
                 on_file.owner = owner;
@@ -433,12 +474,12 @@ impl PeopleAccess {
         .await
     }
 
-    /// Who owns a Vault, one that was removed included.
     /// Whether nothing can be said of who owns what.
     pub fn is_damaged(&self) -> bool {
         self.on_file().records.is_none()
     }
 
+    /// Who owns a Vault, one that was removed included.
     pub fn owner_of(&self, vault_id: VaultId) -> Option<PersonRef> {
         let on_file = self.on_file();
         let records = on_file.records.as_ref()?;
@@ -498,8 +539,13 @@ impl PeopleAccess {
                     from: &access.from,
                     now: people.inner.clock.now(),
                 };
-                if let Who::Person(actor) = act.who {
-                    records.behind(actor, act.now)?;
+                match act.who {
+                    Who::Person(actor) => {
+                        records.behind(actor, act.now)?;
+                    }
+                    Who::Visitor => return Err(Refused::NotAnAdmin),
+                    // Asked again by whatever takes a Vault or a role.
+                    _ => {}
                 }
                 change(records, &act)
             })
@@ -520,8 +566,7 @@ impl AccessAct<'_> {
     /// before they lost the Vault or the admin role.
     fn may_manage(&self, records: &Records, vault_id: VaultId) -> Result<(), Refused> {
         self.who
-            .reach(Some(records), vault_id)
-            .allows(Need::Manage)
+            .allows(Some(records), vault_id, Need::Manage, self.now)
             .map_err(Refused::NoVaultAccess)
     }
 
@@ -529,8 +574,9 @@ impl AccessAct<'_> {
     fn runs_the_instance(&self, records: &Records) -> Result<(), Refused> {
         match self.who {
             Who::Person(actor) => records.admin_behind(actor, self.now),
-            Who::SharedToken => Ok(()),
-            Who::Visitor => Err(Refused::NotAnAdmin),
+            Who::Agent { .. } | Who::Visitor => Err(Refused::NotAnAdmin),
+            #[cfg(test)]
+            Who::Everything => Ok(()),
         }
     }
 
@@ -560,7 +606,15 @@ impl AccessAct<'_> {
         };
         let (actor, way_in) = match self.who {
             Who::Person(actor) => (EntryActor::Person(actor.person().into()), PASSWORD),
-            Who::SharedToken | Who::Visitor => (EntryActor::SHARED_TOKEN, SHARED_TOKEN),
+            Who::Agent { agent, .. } => {
+                let actor = EntryActor::Agent {
+                    person: agent.person().into(),
+                    key: agent.into(),
+                };
+                (actor, AGENT_KEY)
+            }
+            // Never written: a visitor changes nothing.
+            _ => (EntryActor::SERVER, ON_THE_SERVER),
         };
         Entry {
             at: written_time(self.now),
@@ -570,6 +624,7 @@ impl AccessAct<'_> {
             person,
             vault: Some(vault.into()),
             group,
+            key: None,
             level: None,
             earlier_level: None,
             new_name: None,
@@ -598,45 +653,131 @@ impl From<&NamedVault> for EntryVault {
 
 impl Who {
     /// The person a Vault they add belongs to.
-    fn adds_for(&self, records: &Records) -> Option<String> {
+    fn adds_for(&self) -> Option<String> {
         match self {
             Self::Person(actor) => Some(actor.person().id.clone()),
-            Self::SharedToken | Self::Visitor => records.first_admin(),
+            Self::Agent { agent, .. } => Some(agent.person().id.clone()),
+            Self::Visitor => None,
+            #[cfg(test)]
+            Self::Everything => Some("test-admin".to_string()),
         }
     }
 
     /// `records` is `None` while a damaged file leaves nobody to tell who is
-    /// who. The shared token names no person, so it goes on as before.
-    fn reach(&self, records: Option<&Records>, vault_id: VaultId) -> Reach {
+    /// who.
+    fn reach(&self, records: Option<&Records>, vault_id: VaultId, now: SystemTime) -> Reach {
         match self {
             Self::Person(actor) => records
                 .map(|records| records.reach(&actor.person().id, vault_id))
                 .unwrap_or_default(),
-            Self::SharedToken => Reach {
-                level: Some(Level::ReadWrite),
-                manages: true,
-            },
+            Self::Agent { agent, most } => records
+                .map(|records| records.reach_of_key(agent.key_id(), vault_id, *most, now))
+                .unwrap_or_default(),
             Self::Visitor => Reach {
                 level: Some(Level::Read),
                 manages: false,
             },
+            #[cfg(test)]
+            Self::Everything => Reach {
+                level: Some(Level::ReadWrite),
+                manages: true,
+            },
+        }
+    }
+
+    fn allows(
+        &self,
+        records: Option<&Records>,
+        vault_id: VaultId,
+        need: Need,
+        now: SystemTime,
+    ) -> Result<(), Denied> {
+        let (has, needs) = match self.reach(records, vault_id, now).allows(need) {
+            Err(Denied::NotAtThisLevel { has, needs }) => (has, needs),
+            answer => return answer,
+        };
+        Err(match self.key_level(records, now) {
+            Some(key) => Denied::KeyNotAtThisLevel { key, has, needs },
+            None => Denied::NotAtThisLevel { has, needs },
+        })
+    }
+
+    /// The level of an agent's key on this instance now. `None` for anyone
+    /// else, and for a key that ended.
+    fn key_level(&self, records: Option<&Records>, now: SystemTime) -> Option<Level> {
+        match self {
+            Self::Agent { agent, most } => records?.key_level(agent.key_id(), *most, now),
+            _ => None,
         }
     }
 }
 
 impl VaultAccess {
-    pub(super) fn adds_for(&self, records: &Records) -> Option<String> {
-        self.who.adds_for(records)
+    pub(super) fn adds_for(&self) -> Option<String> {
+        self.who.adds_for()
+    }
+
+    fn now(&self) -> SystemTime {
+        self.people.inner.clock.now()
+    }
+
+    /// The agent asking, when it is one.
+    pub fn agent(&self) -> Option<&Agent> {
+        match &self.who {
+            Who::Agent { agent, .. } => Some(agent),
+            _ => None,
+        }
+    }
+
+    /// Whether whoever asks may change notes somewhere, as far as their own
+    /// level goes. For an agent's list of tools.
+    pub fn may_change_notes(&self) -> bool {
+        match &self.who {
+            Who::Agent { .. } => self.key_level() == Some(Level::ReadWrite),
+            Who::Person(_) => true,
+            Who::Visitor => false,
+            #[cfg(test)]
+            Who::Everything => true,
+        }
+    }
+
+    fn key_level(&self) -> Option<Level> {
+        let on_file = self.people.on_file();
+        self.who.key_level(on_file.records.as_ref(), self.now())
+    }
+
+    /// Whether they may add a Vault, or why not. Any person may, and an agent
+    /// needs a level that no key has yet (#1043).
+    pub fn may_add_a_vault(&self) -> Result<(), String> {
+        self.no_agent("manage")
+    }
+
+    /// The same for the settings of the instance, which take an admin.
+    pub fn may_change_settings(&self) -> Result<(), String> {
+        self.no_agent("admin")
+    }
+
+    fn no_agent(&self, needs: &str) -> Result<(), String> {
+        match self.agent() {
+            Some(_) => Err(key_stops_short(
+                self.key_level().unwrap_or(Level::Read),
+                needs,
+            )),
+            None => Ok(()),
+        }
     }
 
     /// What they can do with this Vault now.
     pub fn reach(&self, vault_id: VaultId) -> Reach {
         let on_file = self.people.on_file();
-        self.who.reach(on_file.records.as_ref(), vault_id)
+        self.who
+            .reach(on_file.records.as_ref(), vault_id, self.now())
     }
 
     pub fn allows(&self, vault_id: VaultId, need: Need) -> Result<(), Denied> {
-        self.reach(vault_id).allows(need)
+        let on_file = self.people.on_file();
+        self.who
+            .allows(on_file.records.as_ref(), vault_id, need, self.now())
     }
 
     /// Whether they read the Vault, for a list that leaves the others out.
@@ -650,8 +791,9 @@ impl VaultAccess {
     pub fn runs_the_instance(&self) -> Result<(), Refused> {
         match &self.who {
             Who::Person(actor) => self.people.require_admin(actor),
-            Who::SharedToken => Ok(()),
-            Who::Visitor => Err(Refused::NotAnAdmin),
+            Who::Agent { .. } | Who::Visitor => Err(Refused::NotAnAdmin),
+            #[cfg(test)]
+            Who::Everything => Ok(()),
         }
     }
 
@@ -661,12 +803,12 @@ impl VaultAccess {
             .is_some_and(|actor| self.people.require_admin(actor).is_ok())
     }
 
-    /// Whether this is a person, who sees with whom a Vault is shared. A demo
-    /// and the shared token name nobody.
+    /// Whether this is a person, who sees with whom a Vault is shared. A
+    /// visitor to a demo and an agent do not.
     pub(super) fn person(&self) -> Option<&Actor> {
         match &self.who {
             Who::Person(actor) => Some(actor),
-            Who::SharedToken | Who::Visitor => None,
+            _ => None,
         }
     }
 
@@ -808,7 +950,7 @@ impl Records {
             .map(|person| person.id.clone())
     }
 
-    fn reach(&self, person_id: &str, vault_id: VaultId) -> Reach {
+    pub(super) fn reach(&self, person_id: &str, vault_id: VaultId) -> Reach {
         // Someone removed reaches nothing, whatever a crash left on file.
         let Some(person) = self.person(person_id) else {
             return Reach::default();

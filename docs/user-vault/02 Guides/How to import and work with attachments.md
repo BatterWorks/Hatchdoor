@@ -23,7 +23,7 @@ Every upload, from the browser or an agent, is held to the same file types and t
 | | Allowed on upload | Default limit |
 | --- | --- | --- |
 | Extensions | `png`, `jpg`, `jpeg`, `gif`, `webp`, `avif`, `bmp`, `pdf` | |
-| HTTP upload (Web UI, upload links, and agents holding a token) | | `HATCHDOOR_MAX_ATTACHMENT_BYTES`, 10 MiB |
+| HTTP upload (Web UI, upload links, and agents holding their key) | | `HATCHDOOR_MAX_ATTACHMENT_BYTES`, 10 MiB |
 | Agent downloads (download links and `get_attachment` base64), and the MCP base64 upload fallback `import_attachment` | | `HATCHDOOR_MCP_MAX_BASE64_BYTES`, 5 MiB decoded; the base64 tools stop at about 5.95 MiB even when it is set higher |
 
 You can change both limits in **Settings → Uploads** without a restart. See [[Settings and environment variables reference]].
@@ -51,8 +51,8 @@ instance, never accepts writes).
 
 | Method | When to use it | How |
 | --- | --- | --- |
-| `create_upload_link` (MCP tool), then send the file to the link | The default. Use it whenever the client can make an HTTP request, including `curl` from a shell-capable agent. It needs no token and no server address. An agent inside an MCP client usually has neither. | Call `create_upload_link` with `vault_id`, `target_relative_path`, and optionally `overwrite`. It returns `upload_url`; `POST` the file there as `multipart/form-data` in a field named `file`, for example `curl -F file=@scan.pdf '<upload_url>'`. The link is good for one upload to exactly that path and expires after five minutes. |
-| `POST /api/v1/vaults/{vault_id}/attachments` | Only for a client that holds the MCP password, or a sign-in, and knows the server's address itself | `multipart/form-data` with fields `target_relative_path` and `file`. Accepts a sign-in cookie, or the MCP password as a bearer token while MCP and its writes are on. |
+| `create_upload_link` (MCP tool), then send the file to the link | The default. Use it whenever the client can make an HTTP request, including `curl` from a shell-capable agent. It needs no key and no server address. An agent inside an MCP client usually has neither. | Call `create_upload_link` with `vault_id`, `target_relative_path`, and optionally `overwrite`. It returns `upload_url`; `POST` the file there as `multipart/form-data` in a field named `file`, for example `curl -F file=@scan.pdf '<upload_url>'`. The link is good for one upload to exactly that path and expires after five minutes. |
+| `POST /api/v1/vaults/{vault_id}/attachments` | Only for a client that holds its agent key, or a sign-in, and knows the server's address itself | `multipart/form-data` with fields `target_relative_path` and `file`. Accepts a sign-in cookie, or an agent key with read and write as a bearer token while MCP and its writes are on. |
 | `import_attachment` (MCP tool) | The fallback, for clients that cannot make an HTTP request outside MCP | `content` (base64), `target_relative_path`. The file travels inside the JSON-RPC message, which becomes unreliable as files approach the base64 size limit. Use an upload link whenever you can. |
 
 All three return the same shape: `vault_id`, `attachment`, `rewritten_notes`, `trashed_path`, `cleanup_warning`. None of them adds the embed to a note, so write the returned `attachment.relative_path` into the note yourself, in the Vault's link style. `list_vaults` reports it on each Vault as `link_style` (`wikilink` for `![[...]]`, `markdown` for `![](...)`) and `link_path_form`. Hatchdoor writes what you send as it is and never converts it.
@@ -80,7 +80,7 @@ To re-import over a note that already exists, pass `overwrite: true` and `expect
 `get_attachment` is a read. It works whenever MCP is on, with write mode on or off.
 
 > [!note]
-> A link stops working when it expires, when Hatchdoor restarts, when the MCP password changes, or when MCP is turned off. An upload link also stops when **Let assistants change notes** is turned off. Ask for a new one. Behind a proxy or an HTTPS front end, links follow the address the proxy reports in its forwarded headers. If the proxy sends none, or serves Hatchdoor under a path, set **Public address** (`HATCHDOOR_PUBLIC_URL`) so the links point where agents can reach them.
+> A link stops working when it expires, when Hatchdoor restarts, when the agent key behind it is cancelled, ends or loses the Vault, or when MCP is turned off. An upload link also stops when **Let assistants change notes** is turned off. Ask for a new one. Behind a proxy or an HTTPS front end, links follow the address the proxy reports in its forwarded headers. If the proxy sends none, or serves Hatchdoor under a path, set **Public address** (`HATCHDOOR_PUBLIC_URL`) so the links point where agents can reach them.
 
 ## Managing attachments already in the Vault
 

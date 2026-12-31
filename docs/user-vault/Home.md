@@ -31,7 +31,7 @@ A fresh install opens on the **Set up Hatchdoor** checklist, which walks you thr
 
 To look before you install anything, open the [public demo](https://hatchdoor.battercloud.cc), a live, read-only Hatchdoor with four example Vaults in it. Nothing there can be changed, so there is nothing to break.
 
-When something is not working, [[How to troubleshoot common problems]] lists the usual problems: an agent that cannot connect, a forgotten token, notes not showing up, a Git sync that fails. If you forgot your password or lost your phone, see [[How to get back in when you are locked out]].
+When something is not working, [[How to troubleshoot common problems]] lists the usual problems: an agent that cannot connect, an agent key that no longer works, notes not showing up, a Git sync that fails. If you forgot your password or lost your phone, see [[How to get back in when you are locked out]].
 
 To see what changed in a release, read [[What's new]].
 
@@ -48,7 +48,7 @@ To see what changed in a release, read [[What's new]].
 - Your **sign-in** is the sign-in name and password your browser asks for, and the six-digit code from an app on your phone. You set them up once, with the setup link of a fresh install or the invite link an admin sent you.
 - An **admin** is a person who can add, rename and remove people, put them in groups, and help them back in.
 - A **group** is a list of people that a Vault can be shared with in one go.
-- The **MCP password** (also called the MCP token) is the separate password your agent uses. You make it in **Settings** → **Agent access (MCP)**.
+- An **agent key** is what one of your agents connects with. You make one for each agent in **Settings** → **Your sign-in and agent keys**.
 - **MCP** is the standard way AI agents connect to tools like Hatchdoor.
 
 ## Ways to organize your notes

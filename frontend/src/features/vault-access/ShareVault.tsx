@@ -301,7 +301,7 @@ function StopSharing({
       {isGroup(grant) ? (
         effects.length > 0 ? (
           <>
-            <p>This is what changes, at once:</p>
+            <p>This is what changes, at once and for their agents too:</p>
             <EffectList effects={effects} />
           </>
         ) : (
@@ -320,8 +320,8 @@ function StopSharing({
       ) : (
         <p>
           {you
-            ? "You can no longer read this Vault. You can still manage it."
-            : `${name} loses this Vault at once.`}
+            ? "You and your agents can no longer read this Vault. You can still manage it."
+            : `${name} loses this Vault at once, and so do their agents.`}
         </p>
       )}
     </ProvedDialog>

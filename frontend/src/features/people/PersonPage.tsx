@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 
+import { KeysOf } from "../agent-keys";
 import { SettingsLine, SettingsPart, type Back } from "../settings";
 import {
   ListOf,
@@ -38,6 +39,7 @@ export function PersonPage({
   notice,
   back,
   onOpenVault,
+  onMakeKey,
   onRemoved,
   onLink,
 }: {
@@ -47,6 +49,8 @@ export function PersonPage({
   notice: ReactNode;
   back: Back;
   onOpenVault: (vaultId: string) => void;
+  /** To the page that makes a key for their agent. */
+  onMakeKey: () => void;
   onRemoved: () => void;
   /** A new link was made, to show once. */
   onLink: (link: OneTimeLink) => void;
@@ -132,8 +136,8 @@ export function PersonPage({
         </SettingsLine>
       )}
       {person.you ? (
-        <SettingsLine title="Your sign-in" control={null}>
-          You change your own password, code and devices on your own page.
+        <SettingsLine title="Your sign-in and agent keys" control={null}>
+          You change your own password, code, devices and keys on your own page.
         </SettingsLine>
       ) : null}
       {person.you || invite ? null : (
@@ -197,6 +201,21 @@ export function PersonPage({
         title={person.you ? "Vaults you reach" : "Vaults they reach"}
         onOpen={onOpenVault}
       />
+      <div className="settings-label-row">
+        <p className="settings-group-label">Agent keys</p>
+        {invite ? null : (
+          <button type="button" className="settings-mini" onClick={onMakeKey}>
+            {person.you ? "Make a key" : `Make a key for ${name}`}
+          </button>
+        )}
+      </div>
+      {person.agent_keys?.length ? (
+        <KeysOf person={person} />
+      ) : (
+        <p className="settings-muted settings-line-empty">
+          {person.you ? "You have" : `${name} has`} no agent keys.
+        </p>
+      )}
       {isLastAdmin ? null : (
         <div className="settings-vault-actions person-actions">
           <button
@@ -554,8 +573,8 @@ function Remove({
         {invite
           ? "They have not signed in yet. Their invite link stops working."
           : you
-            ? `You are signed out everywhere, here too${isInAGroup ? ", and leave every group" : ""}.`
-            : `They are signed out everywhere${isInAGroup ? " and leave every group" : ""}.`}{" "}
+            ? `You are signed out everywhere, here too${isInAGroup ? ", and leave every group" : ""}. Your agent keys stop at once.`
+            : `They are signed out everywhere${isInAGroup ? " and leave every group" : ""}. Their agent keys stop at once.`}{" "}
         No note is deleted.
       </p>
       {isListRead ? null : (

@@ -49,7 +49,7 @@ export function OwnDevices({
         >
           {signIn.this_device
             ? "You are using it now"
-            : `Last used ${lastUsed(signIn)}`}{" "}
+            : `Last used ${lastUsed(signIn.last_used_at)}`}{" "}
           · {whereIs(signIn)}
           <br />
           Signed in on {onDay(signIn.signed_in_at)} {WAYS_IN[signIn.way_in]} ·{" "}
@@ -135,7 +135,7 @@ export function EndOtherSignIns({
         <ListOf names={others} bold /> {others.length > 1 ? "are" : "is"} signed
         out at once. This device stays signed in.
       </p>
-      <p>Your agents keep working.</p>
+      <p>Your agents keep working. To stop one, cancel its key.</p>
     </ProvedDialog>
   );
 }

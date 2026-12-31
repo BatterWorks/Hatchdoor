@@ -4,7 +4,9 @@
 import { useSyncExternalStore } from "react";
 
 import { apiFetch } from "../../api/api";
-import { generateMcpTokenCandidate, patchSettings } from "../settings";
+import { makeKey, type MadeKey } from "../agent-keys";
+import { patchSettings, switchAgents } from "../settings";
+import type { Refusal } from "../signing-in";
 import { safeGetItem, safeRemoveItem, safeSetItem } from "../../lib/storage";
 import type { LastAgentConnection } from "../../types";
 
@@ -133,7 +135,6 @@ export async function fetchFreshInstall(
 type SettingRecord = {
   key: string;
   value: string | null;
-  configured?: boolean;
   locked: string | null;
 };
 
@@ -142,10 +143,6 @@ export type AgentSetup = {
   mcpEnabled: boolean;
   mcpLocked: boolean;
   writesEnabled: boolean;
-  writesLocked: boolean;
-  /** Set in the server's configuration file, so it cannot be made here. */
-  tokenLocked: boolean;
-  publicUrl: string;
   updateCheckEnabled: boolean;
   updateCheckLocked: boolean;
   usageReportEnabled: boolean;
@@ -155,8 +152,6 @@ export type AgentSetup = {
 
 const MCP_ENABLED = "HATCHDOOR_MCP_ENABLED";
 const MCP_WRITE_ENABLED = "HATCHDOOR_MCP_WRITE_ENABLED";
-const MCP_TOKEN = "HATCHDOOR_MCP_BEARER_TOKEN";
-const PUBLIC_URL = "HATCHDOOR_PUBLIC_URL";
 const UPDATE_CHECK = "HATCHDOOR_UPDATE_CHECK_ENABLED";
 const USAGE_REPORT = "HATCHDOOR_USAGE_REPORT_ENABLED";
 
@@ -168,10 +163,12 @@ function isOn(value: string | null | undefined): boolean {
   );
 }
 
-function toSetup(payload: {
+type SettingsPayload = {
   settings?: SettingRecord[];
   last_agent?: LastAgentConnection | null;
-}): AgentSetup {
+};
+
+function toSetup(payload: SettingsPayload): AgentSetup {
   const byKey = new Map(
     (payload.settings ?? []).map((item) => [item.key, item]),
   );
@@ -180,9 +177,6 @@ function toSetup(payload: {
     mcpEnabled: isOn(get(MCP_ENABLED)?.value),
     mcpLocked: Boolean(get(MCP_ENABLED)?.locked),
     writesEnabled: isOn(get(MCP_WRITE_ENABLED)?.value),
-    writesLocked: Boolean(get(MCP_WRITE_ENABLED)?.locked),
-    tokenLocked: Boolean(get(MCP_TOKEN)?.locked),
-    publicUrl: (get(PUBLIC_URL)?.value ?? "").trim(),
     updateCheckEnabled: isOn(get(UPDATE_CHECK)?.value),
     updateCheckLocked: Boolean(get(UPDATE_CHECK)?.locked),
     usageReportEnabled: isOn(get(USAGE_REPORT)?.value),
@@ -210,9 +204,7 @@ async function saveSettings(
 ): Promise<SetupResult<AgentSetup>> {
   try {
     const response = await patchSettings(updates);
-    const payload = (await response.json()) as {
-      settings?: SettingRecord[];
-      last_agent?: LastAgentConnection | null;
+    const payload = (await response.json()) as SettingsPayload & {
       error?: string;
       fields?: { message: string }[];
     };
@@ -229,65 +221,40 @@ async function saveSettings(
   }
 }
 
-type Connected = { setup: AgentSetup; token: string | null };
-
-/** Save `updates` with a new password, which comes back to show once. */
-async function saveWithNewToken(
-  updates: Record<string, string>,
-): Promise<SetupResult<Connected>> {
-  let token: string | null;
-  try {
-    const response = await generateMcpTokenCandidate();
-    const payload = (await response.json()) as { value?: string };
-    token = response.ok && payload.value ? payload.value : null;
-  } catch {
-    token = null;
-  }
-  if (!token) {
-    return {
-      ok: false,
-      message: "The agent's password could not be made. Try again.",
-    };
-  }
-  const saved = await saveSettings({ ...updates, [MCP_TOKEN]: token });
-  return saved.ok ? { ok: true, value: { setup: saved.value, token } } : saved;
-}
-
-/** The one-click connect: MCP on, writes off, and a new password unless the
- * server's configuration file holds it. Never turns writes on, and refuses
- * when the configuration file holds them on. */
+/** Let an agent in: agents may connect from now on, and a key called `name`
+ * that reads every Vault its maker reaches. The whole-server switch over
+ * changing notes stays as it is: the key's own level keeps the agent to
+ * reading. `proof` is needed once in 15 minutes, for either step. */
 export async function connectAgent(
   setup: AgentSetup,
-): Promise<SetupResult<Connected>> {
-  if (setup.mcpLocked && !setup.mcpEnabled) {
-    return {
-      ok: false,
-      message:
-        "Agent access is switched off in the server's configuration file, so it cannot be turned on here.",
-    };
+  name: string,
+  proof?: string,
+): Promise<{ setup: AgentSetup; made: MadeKey } | { refused: Refusal }> {
+  let now = setup;
+  if (!setup.mcpEnabled) {
+    const answer = await switchAgents<SettingsPayload>(
+      MCP_ENABLED,
+      true,
+      proof,
+    );
+    if ("refused" in answer) {
+      return answer;
+    }
+    now = toSetup(answer.saved);
   }
-  if (setup.writesLocked && setup.writesEnabled) {
-    return {
-      ok: false,
-      message:
-        "The server's configuration file lets agents change notes, so connecting here would not be read-only. Set HATCHDOOR_MCP_WRITE_ENABLED=false there first, or turn agent access on in Settings.",
-    };
+  const make = (given?: string) =>
+    makeKey(
+      { id: "", you: true },
+      { name, level: "read", vaults: "every", ends_at: null },
+      given,
+    );
+  // One that was just taken counts for the key too. It was not taken when
+  // agents could connect already, which somebody else had seen to meanwhile.
+  let made = await make(now === setup ? proof : undefined);
+  if ("code" in made && made.code === "proof_needed" && now !== setup) {
+    made = await make(proof);
   }
-  const updates: Record<string, string> = {};
-  if (!setup.mcpLocked) updates[MCP_ENABLED] = "true";
-  if (!setup.writesLocked) updates[MCP_WRITE_ENABLED] = "false";
-  if (setup.tokenLocked) {
-    const saved = await saveSettings(updates);
-    return saved.ok
-      ? { ok: true, value: { setup: saved.value, token: null } }
-      : saved;
-  }
-  return saveWithNewToken(updates);
-}
-
-/** Replace the password. Agents holding the old one stop getting in. */
-export function replaceToken(): Promise<SetupResult<Connected>> {
-  return saveWithNewToken({});
+  return "key" in made ? { setup: now, made } : { refused: made };
 }
 
 export async function setUpdateCheck(
@@ -301,90 +268,4 @@ export async function setUsageReport(
   on: boolean,
 ): Promise<SetupResult<AgentSetup>> {
   return saveSettings({ [USAGE_REPORT]: on ? "true" : "false" });
-}
-
-/** Where an agent reaches MCP: the public address when one is set, else the
- * address this page was opened at. */
-export function mcpAddress(publicUrl: string, origin: string): string {
-  return `${(publicUrl || origin).replace(/\/+$/, "")}/mcp`;
-}
-
-export const TOKEN_PLACEHOLDER = "<your MCP password>";
-
-export type ClientId = "claude" | "codex" | "openclaw" | "hermes" | "other";
-
-export type ClientConfig = {
-  id: ClientId;
-  label: string;
-  /** Where the text goes, as plain sentences. */
-  where: string;
-  text: string;
-};
-
-/** A ready-made config per client, with the address and password filled in. */
-export function clientConfigs(
-  address: string,
-  token: string | null,
-): ClientConfig[] {
-  const secret = token ?? TOKEN_PLACEHOLDER;
-  return [
-    {
-      id: "claude",
-      label: "Claude Code",
-      where:
-        "Run this in a terminal, then type /mcp in Claude Code to check the connection.",
-      text: `claude mcp add --transport http --scope user hatchdoor ${address} --header "Authorization: Bearer ${secret}"`,
-    },
-    {
-      id: "codex",
-      label: "Codex",
-      where:
-        "Add this to ~/.codex/config.toml, then run codex mcp list to check it.",
-      text: [
-        "[mcp_servers.hatchdoor]",
-        `url = "${address}"`,
-        `http_headers = { Authorization = "Bearer ${secret}" }`,
-      ].join("\n"),
-    },
-    {
-      id: "openclaw",
-      label: "OpenClaw",
-      where:
-        "Add this to ~/.openclaw/openclaw.json, then run openclaw mcp doctor hatchdoor --probe to check it.",
-      text: JSON.stringify(
-        {
-          mcp: {
-            servers: {
-              hatchdoor: {
-                url: address,
-                transport: "streamable-http",
-                headers: { Authorization: `Bearer ${secret}` },
-              },
-            },
-          },
-        },
-        null,
-        2,
-      ),
-    },
-    {
-      id: "hermes",
-      label: "Hermes",
-      where: "Add this to ~/.hermes/config.yaml.",
-      text: [
-        "mcp_servers:",
-        "  hatchdoor:",
-        `    url: "${address}"`,
-        "    headers:",
-        `      Authorization: "Bearer ${secret}"`,
-      ].join("\n"),
-    },
-    {
-      id: "other",
-      label: "Other",
-      where:
-        "Any MCP client that speaks Streamable HTTP takes these two values.",
-      text: `Address        ${address}\nAuthorization  Bearer ${secret}`,
-    },
-  ];
 }

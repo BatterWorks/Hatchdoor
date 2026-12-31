@@ -33,6 +33,7 @@ use std::str::FromStr;
 use crate::app_state::AppState;
 use crate::git::WriteOrigin;
 use crate::mcp::results::UploadKind;
+use crate::people::VaultAccess;
 use crate::transfer_link::UploadRequest;
 use crate::vault::{AttachmentOutcome, SectionMode};
 use crate::vault_error::VaultOperationError;
@@ -43,12 +44,14 @@ use crate::vault_runtime::VaultControlBlock;
 
 use super::super::config::McpConfig;
 use super::super::protocol::{JsonRpcFailure, tool_success};
-use super::{agent_access, non_empty_argument, write_tool_annotations};
+use super::{non_empty_argument, write_tool_annotations};
 
 /// A target resolved from the explicit MCP `vault_id`.  It is intentionally
 /// not recoverable from `AppState`'s legacy single-Vault fields.
 pub(super) struct McpVault {
     pub(super) vault_id: VaultId,
+    /// Of the agent whose call this is.
+    access: VaultAccess,
     control: VaultControlBlock,
     /// The origin of every write this call makes: MCP, with the name the
     /// calling client sent (ADR-49). One per call, so every item of a
@@ -105,18 +108,19 @@ pub(super) fn parse_vault_id(arguments: &Value) -> Result<VaultId, JsonRpcFailur
 
 pub(super) fn scoped_vault(
     state: &AppState,
+    access: &VaultAccess,
     arguments: &Value,
     config: &McpConfig,
 ) -> Result<McpVault, JsonRpcFailure> {
-    scoped_vault_by_id(state, parse_vault_id(arguments)?, config)
+    scoped_vault_by_id(state, access, parse_vault_id(arguments)?, config)
 }
 
 pub(super) fn scoped_vault_by_id(
     state: &AppState,
+    access: &VaultAccess,
     vault_id: VaultId,
     config: &McpConfig,
 ) -> Result<McpVault, JsonRpcFailure> {
-    let access = agent_access(state);
     let control = VaultReadCore::new(&state.startup_sqlite, &state.vaults, access.clone())
         .control_block(vault_id)
         .map_err(vault_error)?;
@@ -126,12 +130,13 @@ pub(super) fn scoped_vault_by_id(
         control.clone(),
         state.runtime_snapshot(),
         origin.clone(),
-        &access,
+        access,
     )
     .map_err(mutation_error)?;
     crate::vault_mutation::ensure_mutable(vault_id, &control).map_err(mutation_error)?;
     Ok(McpVault {
         vault_id,
+        access: access.clone(),
         control,
         origin,
         target,
@@ -675,7 +680,7 @@ pub(super) async fn create_upload_link_tool(
         UploadKind::Attachment
     };
 
-    let (key, base) = super::transfer_link_signer(&state, config)?;
+    let (key_id, base) = super::link_for(&vault.access, config)?;
     // Held by the server, not the link, and applied to the write when the
     // upload lands (#598).
     let request = UploadRequest {
@@ -684,7 +689,7 @@ pub(super) async fn create_upload_link_tool(
     };
     let link = match &expected_content_hash {
         Some(hash) => state.transfer_links.mint_note_replace(
-            &key,
+            key_id,
             base,
             vault.vault_id,
             &target_relative_path,
@@ -692,7 +697,7 @@ pub(super) async fn create_upload_link_tool(
             request,
         ),
         None => state.transfer_links.mint_upload(
-            &key,
+            key_id,
             base,
             vault.vault_id,
             &target_relative_path,

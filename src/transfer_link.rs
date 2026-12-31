@@ -1,8 +1,9 @@
 //! Transfer links (ADR-27, widened by ADR-32): short-lived URLs, minted by an
 //! authenticated MCP call, that carry their own credential for one attachment
-//! download or one upload to one target, an attachment or a note. An agent inside an MCP client holds neither the MCP
-//! token nor the server's address; a transfer link gives it both, for one file
-//! and five minutes, without handing over the token.
+//! download or one upload to one target, an attachment or a note. An agent
+//! inside an MCP client knows neither its own key nor the server's address; a
+//! transfer link gives it what it needs for one file and five minutes, without
+//! handing over the key.
 //!
 //! A link is stateless apart from one thing. Its query string carries an
 //! expiry and a BLAKE3 keyed-hash signature over everything it grants, so the
@@ -16,15 +17,13 @@
 //! the link's URL and signature must not change, and both are forgotten on
 //! the same schedule.
 //!
-//! The random master key is held only in memory and never written anywhere.
-//! Each request signs or checks under a [`SigningKey`] derived from it, from
-//! the MCP token's revision (`RuntimeConfig::value_revision`), and from the
-//! token itself. The revision strands every link on any change to the token,
-//! including a change back to an earlier value. The token closes the gap a
-//! revision alone leaves: a tool call admitted on the old token that mints
-//! after a rotation signs under that old token, which the redeeming request,
-//! bound to the new one, no longer matches. A restart strands every link too,
-//! because the master key is gone.
+//! A link names the agent key that asked for it, by an ID that opens nothing,
+//! and the signature covers that too (ADR-59 decision 12). Whoever redeems it
+//! gets the ID back and asks `people` what that key can do now, so a link stops
+//! with its key.
+//!
+//! The random signing key is held only in memory and never written anywhere,
+//! so a restart strands every link.
 //!
 //! What this module does not do: decide whether MCP or MCP write mode is on,
 //! spend the tool quota, or read and write files. The HTTP adapter
@@ -39,7 +38,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64::Engine as _;
 
 use crate::clock::Clock;
-use crate::runtime_config::RuntimeConfig;
 use crate::vault_read::encode_relative_path;
 use crate::vault_registry::VaultId;
 
@@ -54,15 +52,15 @@ pub const SIGNATURE_PARAM: &str = "signature";
 /// The query parameter a replacing note link carries its expected content
 /// hash in, base64url-encoded.
 const EXPECTED_HASH_PARAM: &str = "expected_content_hash";
-const TOKEN_KEY: &str = "HATCHDOOR_MCP_BEARER_TOKEN";
-const DOMAIN: &[u8] = b"hatchdoor transfer link v1";
+/// The query parameter that names the agent key behind a link.
+const AGENT_KEY_PARAM: &str = "agent_key";
 const NONCE_BYTES: usize = 16;
 
 /// The process's link-signing state. One instance lives in `AppState`.
 pub struct TransferLinks {
     /// What decides when a link expires.
     clock: Clock,
-    master_key: [u8; 32],
+    signing_key: [u8; 32],
     /// Upload links already redeemed, by nonce, with the Unix second each one
     /// expires at. An entry is dropped once its link could no longer verify.
     spent_uploads: Mutex<HashMap<[u8; NONCE_BYTES], u64>>,
@@ -88,13 +86,15 @@ struct RememberedUpload {
     commit_summary: Option<String>,
 }
 
-/// A redeemed upload link: the rule it allows the upload under, the name of
-/// the client that asked for the link, and the commit summary it gave.
+/// A redeemed upload link: the rule it allows the upload under, the ID of the
+/// agent key that asked for it, the name of the client, and the commit summary
+/// it gave.
 /// `client_name` and `commit_summary` are `None` when none was given or the
 /// link is no longer remembered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedeemedLink<Rule> {
     pub rule: Rule,
+    pub key_id: String,
     pub client_name: Option<String>,
     pub commit_summary: Option<String>,
 }
@@ -104,17 +104,14 @@ impl<Rule> RedeemedLink<Rule> {
     pub fn map_rule<Other>(self, restate: impl FnOnce(Rule) -> Other) -> RedeemedLink<Other> {
         RedeemedLink {
             rule: restate(self.rule),
+            key_id: self.key_id,
             client_name: self.client_name,
             commit_summary: self.commit_summary,
         }
     }
 }
 
-/// The key one request mints or checks links under, from
-/// [`TransferLinks::key`]. Opaque, and never serialized.
-pub struct SigningKey([u8; 32]);
-
-/// What a link grants, beyond its Vault and path.
+/// What a link grants, beyond its Vault, its path and its agent key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Grant {
     Download,
@@ -154,8 +151,8 @@ pub struct MintedLink {
 /// whether asking again could help, never which part of a forged link failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkRefusal {
-    /// Missing, malformed, signed for something else, or signed under a key
-    /// this process no longer holds.
+    /// Missing, malformed, signed for something else, signed before a restart,
+    /// or asked for by an agent key that no longer works.
     Invalid,
     Expired,
     /// An upload link that has already been redeemed once.
@@ -174,7 +171,7 @@ impl LinkRefusal {
     pub fn message(self) -> &'static str {
         match self {
             Self::Invalid => {
-                "This transfer link is not valid for this request. Links stop working when the server restarts or its MCP token changes; ask for a new one."
+                "This transfer link is not valid for this request. Links stop working when the server restarts, and when the agent key that asked for them ends; ask for a new one."
             }
             Self::Expired => "This transfer link has expired; ask for a new one.",
             Self::Spent => {
@@ -199,11 +196,11 @@ impl TransferLinks {
 
     /// [`TransferLinks::new`], with `clock` deciding when a link expires.
     pub fn with_clock(clock: Clock) -> Self {
-        let mut master_key = [0_u8; 32];
-        getrandom::fill(&mut master_key).expect("operating system randomness");
+        let mut signing_key = [0_u8; 32];
+        getrandom::fill(&mut signing_key).expect("operating system randomness");
         Self {
             clock,
-            master_key,
+            signing_key,
             spent_uploads: Mutex::new(HashMap::new()),
             upload_requests: Mutex::new(HashMap::new()),
         }
@@ -213,34 +210,17 @@ impl TransferLinks {
         unix_seconds(self.clock.now())
     }
 
-    /// The key a request works under. `mcp_token` is the token the request
-    /// was admitted on: the one its bound configuration snapshot holds when
-    /// minting, and the live one when redeeming.
-    pub fn key(&self, runtime_config: &RuntimeConfig, mcp_token: &str) -> SigningKey {
-        let mut derivation = blake3::Hasher::new_keyed(&self.master_key);
-        derivation.update(DOMAIN);
-        derivation.update(&runtime_config.value_revision(TOKEN_KEY).to_le_bytes());
-        derivation.update(mcp_token.as_bytes());
-        SigningKey(derivation.finalize().into())
-    }
-
     /// A download link for one attachment, built on `base`, the absolute
-    /// origin from `McpConfig::link_base`.
+    /// origin from `McpConfig::link_base`. `key_id` is of the agent key that
+    /// asks for it, here and below.
     pub fn mint_download(
         &self,
-        key: &SigningKey,
+        key_id: &str,
         base: &str,
         vault_id: VaultId,
         relative_path: &str,
     ) -> MintedLink {
-        mint(
-            key,
-            base,
-            vault_id,
-            relative_path,
-            Grant::Download,
-            self.now(),
-        )
+        self.mint(key_id, base, vault_id, relative_path, Grant::Download)
     }
 
     /// An upload link for one target path under one overwrite rule. For a
@@ -249,7 +229,7 @@ impl TransferLinks {
     /// until the link is redeemed or expires.
     pub fn mint_upload(
         &self,
-        key: &SigningKey,
+        key_id: &str,
         base: &str,
         vault_id: VaultId,
         target_relative_path: &str,
@@ -257,13 +237,12 @@ impl TransferLinks {
         request: UploadRequest<'_>,
     ) -> MintedLink {
         let nonce = fresh_nonce();
-        let link = mint(
-            key,
+        let link = self.mint(
+            key_id,
             base,
             vault_id,
             target_relative_path,
             Grant::Upload { overwrite, nonce },
-            self.now(),
         );
         self.remember_request(nonce, &link, request);
         link
@@ -273,7 +252,7 @@ impl TransferLinks {
     /// with the content hash the note must still have when the upload lands.
     pub fn mint_note_replace(
         &self,
-        key: &SigningKey,
+        key_id: &str,
         base: &str,
         vault_id: VaultId,
         target_relative_path: &str,
@@ -281,8 +260,8 @@ impl TransferLinks {
         request: UploadRequest<'_>,
     ) -> MintedLink {
         let nonce = fresh_nonce();
-        let link = mint(
-            key,
+        let link = self.mint(
+            key_id,
             base,
             vault_id,
             target_relative_path,
@@ -290,7 +269,6 @@ impl TransferLinks {
                 expected_content_hash: expected_content_hash.to_string(),
                 nonce,
             },
-            self.now(),
         );
         self.remember_request(nonce, &link, request);
         link
@@ -321,19 +299,20 @@ impl TransferLinks {
 
     /// Check a presented download link against the Vault and path it is being
     /// redeemed for. Checked when the transfer starts, so a transfer that
-    /// started in time completes.
+    /// started in time completes. Gives the ID of the agent key that asked for
+    /// it.
     pub fn verify_download(
         &self,
-        key: &SigningKey,
         vault_id: VaultId,
         relative_path: &str,
         query: Option<&str>,
-    ) -> Result<(), LinkRefusal> {
+    ) -> Result<String, LinkRefusal> {
         let presented = PresentedLink::parse(query).ok_or(LinkRefusal::Invalid)?;
         if presented.grant != Grant::Download {
             return Err(LinkRefusal::Invalid);
         }
-        check(key, vault_id, relative_path, &presented, self.now())
+        self.check(vault_id, relative_path, &presented, self.now())?;
+        Ok(presented.key_id)
     }
 
     /// Check a presented upload link and spend it. The rule returned is
@@ -343,23 +322,21 @@ impl TransferLinks {
     /// is refused here.
     pub fn redeem_upload(
         &self,
-        key: &SigningKey,
         vault_id: VaultId,
         target_relative_path: &str,
         query: Option<&str>,
     ) -> Result<RedeemedLink<bool>, LinkRefusal> {
-        self.redeem_upload_at(key, vault_id, target_relative_path, query, self.now())
+        self.redeem_upload_at(vault_id, target_relative_path, query, self.now())
     }
 
     fn redeem_upload_at(
         &self,
-        key: &SigningKey,
         vault_id: VaultId,
         target_relative_path: &str,
         query: Option<&str>,
         at: u64,
     ) -> Result<RedeemedLink<bool>, LinkRefusal> {
-        let redeemed = self.redeem_any_upload(key, vault_id, target_relative_path, query, at)?;
+        let redeemed = self.redeem_any_upload(vault_id, target_relative_path, query, at)?;
         match redeemed.rule {
             Grant::Upload { overwrite, .. } => Ok(redeemed.map_rule(|_| overwrite)),
             _ => Err(LinkRefusal::Invalid),
@@ -372,15 +349,14 @@ impl TransferLinks {
     /// because no link replaces a note without its hash (ADR-32).
     pub fn redeem_note_upload(
         &self,
-        key: &SigningKey,
         vault_id: VaultId,
         target_relative_path: &str,
         query: Option<&str>,
     ) -> Result<RedeemedLink<NoteUploadRule>, LinkRefusal> {
-        let redeemed =
-            self.redeem_any_upload(key, vault_id, target_relative_path, query, self.now())?;
+        let redeemed = self.redeem_any_upload(vault_id, target_relative_path, query, self.now())?;
         let RedeemedLink {
             rule,
+            key_id,
             client_name,
             commit_summary,
         } = redeemed;
@@ -398,6 +374,7 @@ impl TransferLinks {
         };
         Ok(RedeemedLink {
             rule,
+            key_id,
             client_name,
             commit_summary,
         })
@@ -407,7 +384,6 @@ impl TransferLinks {
     /// and forgetting what was given with it.
     fn redeem_any_upload(
         &self,
-        key: &SigningKey,
         vault_id: VaultId,
         target_relative_path: &str,
         query: Option<&str>,
@@ -418,7 +394,7 @@ impl TransferLinks {
             Grant::Upload { nonce, .. } | Grant::ReplaceNote { nonce, .. } => *nonce,
             Grant::Download => return Err(LinkRefusal::Invalid),
         };
-        check(key, vault_id, target_relative_path, &presented, at)?;
+        self.check(vault_id, target_relative_path, &presented, at)?;
 
         let mut spent = self
             .spent_uploads
@@ -441,6 +417,7 @@ impl TransferLinks {
             .unwrap_or_default();
         Ok(RedeemedLink {
             rule: presented.grant,
+            key_id: presented.key_id,
             client_name,
             commit_summary,
         })
@@ -469,107 +446,127 @@ pub fn link_path(relative_path: &str) -> String {
         .join("/")
 }
 
-fn mint(
-    key: &SigningKey,
-    base: &str,
-    vault_id: VaultId,
-    relative_path: &str,
-    grant: Grant,
-    issued_at: u64,
-) -> MintedLink {
-    let relative_path = &link_path(relative_path);
-    let expires_at = issued_at + LINK_LIFETIME.as_secs();
-    let signature = sign(key, vault_id, relative_path, &grant, expires_at);
-    let mut query = format!("expires={expires_at}");
-    match &grant {
-        Grant::Download => {}
-        Grant::Upload { overwrite, nonce } => {
-            query.push_str(&format!("&overwrite={overwrite}&nonce={}", encode(nonce)));
-        }
-        Grant::ReplaceNote {
-            expected_content_hash,
-            nonce,
-        } => {
-            query.push_str(&format!(
-                "&overwrite=true&nonce={}&{EXPECTED_HASH_PARAM}={}",
-                encode(nonce),
-                encode(expected_content_hash.as_bytes())
-            ));
-        }
+impl TransferLinks {
+    fn mint(
+        &self,
+        key_id: &str,
+        base: &str,
+        vault_id: VaultId,
+        relative_path: &str,
+        grant: Grant,
+    ) -> MintedLink {
+        self.mint_at(key_id, base, vault_id, relative_path, grant, self.now())
     }
-    query.push_str(&format!("&{SIGNATURE_PARAM}={}", encode(&signature)));
-    MintedLink {
-        url: format!(
-            "{base}/api/v1/vaults/{vault_id}/transfers/{}?{query}",
-            encode_relative_path(relative_path)
-        ),
-        expires_at,
-    }
-}
 
-fn check(
-    key: &SigningKey,
-    vault_id: VaultId,
-    relative_path: &str,
-    presented: &PresentedLink,
-    at: u64,
-) -> Result<(), LinkRefusal> {
-    let expected = sign(
-        key,
-        vault_id,
-        relative_path,
-        &presented.grant,
-        presented.expires_at,
-    );
-    // Signature first: an expiry is only worth reporting on a link this
-    // server actually issued.
-    if !crate::auth::constant_time_eq(&expected, &presented.signature) {
-        return Err(LinkRefusal::Invalid);
+    fn mint_at(
+        &self,
+        key_id: &str,
+        base: &str,
+        vault_id: VaultId,
+        relative_path: &str,
+        grant: Grant,
+        issued_at: u64,
+    ) -> MintedLink {
+        let relative_path = &link_path(relative_path);
+        let expires_at = issued_at + LINK_LIFETIME.as_secs();
+        let signature = self.sign(key_id, vault_id, relative_path, &grant, expires_at);
+        let mut query = format!("expires={expires_at}&{AGENT_KEY_PARAM}={key_id}");
+        match &grant {
+            Grant::Download => {}
+            Grant::Upload { overwrite, nonce } => {
+                query.push_str(&format!("&overwrite={overwrite}&nonce={}", encode(nonce)));
+            }
+            Grant::ReplaceNote {
+                expected_content_hash,
+                nonce,
+            } => {
+                query.push_str(&format!(
+                    "&overwrite=true&nonce={}&{EXPECTED_HASH_PARAM}={}",
+                    encode(nonce),
+                    encode(expected_content_hash.as_bytes())
+                ));
+            }
+        }
+        query.push_str(&format!("&{SIGNATURE_PARAM}={}", encode(&signature)));
+        MintedLink {
+            url: format!(
+                "{base}/api/v1/vaults/{vault_id}/transfers/{}?{query}",
+                encode_relative_path(relative_path)
+            ),
+            expires_at,
+        }
     }
-    if at > presented.expires_at {
-        return Err(LinkRefusal::Expired);
-    }
-    Ok(())
-}
 
-fn sign(
-    key: &SigningKey,
-    vault_id: VaultId,
-    relative_path: &str,
-    grant: &Grant,
-    expires_at: u64,
-) -> [u8; 32] {
-    let mut message = blake3::Hasher::new_keyed(&key.0);
-    let vault_id = vault_id.to_string();
-    for field in [vault_id.as_bytes(), relative_path.as_bytes()] {
-        message.update(&(field.len() as u64).to_le_bytes());
-        message.update(field);
+    fn check(
+        &self,
+        vault_id: VaultId,
+        relative_path: &str,
+        presented: &PresentedLink,
+        at: u64,
+    ) -> Result<(), LinkRefusal> {
+        let expected = self.sign(
+            &presented.key_id,
+            vault_id,
+            relative_path,
+            &presented.grant,
+            presented.expires_at,
+        );
+        // Signature first: an expiry is only worth reporting on a link this
+        // server actually issued.
+        if !crate::auth::constant_time_eq(&expected, &presented.signature) {
+            return Err(LinkRefusal::Invalid);
+        }
+        if at > presented.expires_at {
+            return Err(LinkRefusal::Expired);
+        }
+        Ok(())
     }
-    message.update(&expires_at.to_le_bytes());
-    match grant {
-        Grant::Download => {
-            message.update(b"download");
+
+    fn sign(
+        &self,
+        key_id: &str,
+        vault_id: VaultId,
+        relative_path: &str,
+        grant: &Grant,
+        expires_at: u64,
+    ) -> [u8; 32] {
+        let mut message = blake3::Hasher::new_keyed(&self.signing_key);
+        let vault_id = vault_id.to_string();
+        for field in [
+            key_id.as_bytes(),
+            vault_id.as_bytes(),
+            relative_path.as_bytes(),
+        ] {
+            message.update(&(field.len() as u64).to_le_bytes());
+            message.update(field);
         }
-        Grant::Upload { overwrite, nonce } => {
-            message.update(b"upload");
-            message.update(&[u8::from(*overwrite)]);
-            message.update(nonce);
+        message.update(&expires_at.to_le_bytes());
+        match grant {
+            Grant::Download => {
+                message.update(b"download");
+            }
+            Grant::Upload { overwrite, nonce } => {
+                message.update(b"upload");
+                message.update(&[u8::from(*overwrite)]);
+                message.update(nonce);
+            }
+            Grant::ReplaceNote {
+                expected_content_hash,
+                nonce,
+            } => {
+                message.update(b"replace note");
+                message.update(nonce);
+                message.update(&(expected_content_hash.len() as u64).to_le_bytes());
+                message.update(expected_content_hash.as_bytes());
+            }
         }
-        Grant::ReplaceNote {
-            expected_content_hash,
-            nonce,
-        } => {
-            message.update(b"replace note");
-            message.update(nonce);
-            message.update(&(expected_content_hash.len() as u64).to_le_bytes());
-            message.update(expected_content_hash.as_bytes());
-        }
+        message.finalize().into()
     }
-    message.finalize().into()
 }
 
 /// The fields a redemption request presents in its query string.
 struct PresentedLink {
+    key_id: String,
     expires_at: u64,
     grant: Grant,
     signature: Vec<u8>,
@@ -578,6 +575,7 @@ struct PresentedLink {
 impl PresentedLink {
     fn parse(query: Option<&str>) -> Option<Self> {
         let mut expires_at = None;
+        let mut key_id = None;
         let mut overwrite = None;
         let mut nonce = None;
         let mut expected_content_hash = None;
@@ -586,6 +584,7 @@ impl PresentedLink {
             let (key, value) = pair.split_once('=')?;
             let slot = match key {
                 "expires" => &mut expires_at,
+                AGENT_KEY_PARAM => &mut key_id,
                 "overwrite" => &mut overwrite,
                 "nonce" => &mut nonce,
                 EXPECTED_HASH_PARAM => &mut expected_content_hash,
@@ -616,6 +615,7 @@ impl PresentedLink {
             _ => return None,
         };
         Some(Self {
+            key_id: key_id?.to_string(),
             expires_at: expires_at?.parse().ok()?,
             grant,
             signature: decode(signature?)?,
@@ -648,7 +648,8 @@ mod tests {
     use super::*;
 
     const BASE: &str = "http://127.0.0.1:42824";
-    const TOKEN: &str = "mcp-token";
+    /// The ID of the agent key that asks for each link.
+    const AGENT: &str = "key-1";
 
     fn vault() -> VaultId {
         VaultId::from_str("00000000-0000-4000-8000-000000000001").expect("vault id")
@@ -675,42 +676,39 @@ mod tests {
 
     #[test]
     fn a_download_link_verifies_for_its_own_vault_and_path_only() {
-        let config = RuntimeConfig::for_tests();
         let links = TransferLinks::new();
-        let key = links.key(&config, TOKEN);
-        let link = links.mint_download(&key, BASE, vault(), "files/manual.pdf");
+        let link = links.mint_download(AGENT, BASE, vault(), "files/manual.pdf");
         let query = query_of(&link);
 
         assert_eq!(
-            links.verify_download(&key, vault(), "files/manual.pdf", Some(&query)),
-            Ok(())
+            links.verify_download(vault(), "files/manual.pdf", Some(&query)),
+            Ok(AGENT.to_string())
         );
         // Any number of times until it expires.
         assert_eq!(
-            links.verify_download(&key, vault(), "files/manual.pdf", Some(&query)),
-            Ok(())
+            links.verify_download(vault(), "files/manual.pdf", Some(&query)),
+            Ok(AGENT.to_string())
         );
         assert_eq!(
-            links.verify_download(&key, vault(), "files/other.pdf", Some(&query)),
+            links.verify_download(vault(), "files/other.pdf", Some(&query)),
             Err(LinkRefusal::Invalid)
         );
         assert_eq!(
-            links.verify_download(&key, other_vault(), "files/manual.pdf", Some(&query)),
+            links.verify_download(other_vault(), "files/manual.pdf", Some(&query)),
             Err(LinkRefusal::Invalid)
         );
         assert_eq!(
-            links.verify_download(&key, vault(), "files/manual.pdf", None),
+            links.verify_download(vault(), "files/manual.pdf", None),
             Err(LinkRefusal::Invalid)
         );
     }
 
     #[test]
     fn a_link_is_absolute_on_the_transfer_route_with_the_asset_encoding() {
-        let config = RuntimeConfig::for_tests();
         let links = TransferLinks::new();
         let before = links.now();
         let link = links.mint_download(
-            &links.key(&config, TOKEN),
+            AGENT,
             "https://notes.example.com",
             vault(),
             "files/AEG manual (FR).pdf",
@@ -734,9 +732,7 @@ mod tests {
     /// signature was not made over (#586).
     #[test]
     fn a_link_drops_dot_and_empty_segments_so_a_client_requests_the_signed_path() {
-        let config = RuntimeConfig::for_tests();
         let links = TransferLinks::new();
-        let key = links.key(&config, TOKEN);
         let route = format!("{BASE}/api/v1/vaults/{}/transfers/", vault());
 
         for spelling in [
@@ -744,16 +740,16 @@ mod tests {
             "Media/./a shot.png",
             "Media//a shot.png",
         ] {
-            let link = links.mint_download(&key, BASE, vault(), spelling);
+            let link = links.mint_download(AGENT, BASE, vault(), spelling);
             assert_eq!(path_of(&link), format!("{route}Media/a%20shot.png"));
             assert_eq!(
-                links.verify_download(&key, vault(), "Media/a shot.png", Some(&query_of(&link))),
-                Ok(())
+                links.verify_download(vault(), "Media/a shot.png", Some(&query_of(&link))),
+                Ok(AGENT.to_string())
             );
         }
 
         let upload = links.mint_upload(
-            &key,
+            AGENT,
             BASE,
             vault(),
             "./in/scan.png",
@@ -763,13 +759,13 @@ mod tests {
         assert_eq!(path_of(&upload), format!("{route}in/scan.png"));
         assert_eq!(
             links
-                .redeem_upload(&key, vault(), "in/scan.png", Some(&query_of(&upload)))
+                .redeem_upload(vault(), "in/scan.png", Some(&query_of(&upload)))
                 .map(|redeemed| redeemed.rule),
             Ok(false)
         );
 
         let replace = links.mint_note_replace(
-            &key,
+            AGENT,
             BASE,
             vault(),
             "./Notes/a.md",
@@ -779,21 +775,19 @@ mod tests {
         assert_eq!(path_of(&replace), format!("{route}Notes/a.md"));
         assert!(
             links
-                .redeem_note_upload(&key, vault(), "Notes/a.md", Some(&query_of(&replace)))
+                .redeem_note_upload(vault(), "Notes/a.md", Some(&query_of(&replace)))
                 .is_ok()
         );
     }
 
     #[test]
     fn a_link_is_refused_after_it_expires_and_a_tampered_expiry_is_invalid() {
-        let config = RuntimeConfig::for_tests();
         let links = TransferLinks::new();
-        let key = links.key(&config, TOKEN);
         let issued = links.now() - LINK_LIFETIME.as_secs() - 1;
-        let link = mint(&key, BASE, vault(), "a.pdf", Grant::Download, issued);
+        let link = links.mint_at(AGENT, BASE, vault(), "a.pdf", Grant::Download, issued);
         let query = query_of(&link);
         assert_eq!(
-            links.verify_download(&key, vault(), "a.pdf", Some(&query)),
+            links.verify_download(vault(), "a.pdf", Some(&query)),
             Err(LinkRefusal::Expired)
         );
 
@@ -802,18 +796,16 @@ mod tests {
             &format!("expires={}", link.expires_at + 3600),
         );
         assert_eq!(
-            links.verify_download(&key, vault(), "a.pdf", Some(&extended)),
+            links.verify_download(vault(), "a.pdf", Some(&extended)),
             Err(LinkRefusal::Invalid)
         );
     }
 
     #[test]
     fn an_upload_link_works_once_for_its_own_target() {
-        let config = RuntimeConfig::for_tests();
         let links = TransferLinks::new();
-        let key = links.key(&config, TOKEN);
         let link = links.mint_upload(
-            &key,
+            AGENT,
             BASE,
             vault(),
             "in/scan.png",
@@ -824,19 +816,19 @@ mod tests {
 
         assert_eq!(
             links
-                .redeem_upload(&key, vault(), "in/other.png", Some(&query))
+                .redeem_upload(vault(), "in/other.png", Some(&query))
                 .map(|redeemed| redeemed.rule),
             Err(LinkRefusal::Invalid)
         );
         assert_eq!(
             links
-                .redeem_upload(&key, vault(), "in/scan.png", Some(&query))
+                .redeem_upload(vault(), "in/scan.png", Some(&query))
                 .map(|redeemed| redeemed.rule),
             Ok(true)
         );
         assert_eq!(
             links
-                .redeem_upload(&key, vault(), "in/scan.png", Some(&query))
+                .redeem_upload(vault(), "in/scan.png", Some(&query))
                 .map(|redeemed| redeemed.rule),
             Err(LinkRefusal::Spent)
         );
@@ -844,11 +836,9 @@ mod tests {
 
     #[test]
     fn an_upload_link_cannot_have_its_overwrite_rule_flipped_or_download() {
-        let config = RuntimeConfig::for_tests();
         let links = TransferLinks::new();
-        let key = links.key(&config, TOKEN);
         let link = links.mint_upload(
-            &key,
+            AGENT,
             BASE,
             vault(),
             "in/scan.png",
@@ -859,19 +849,19 @@ mod tests {
         let flipped = query.replace("overwrite=false", "overwrite=true");
         assert_eq!(
             links
-                .redeem_upload(&key, vault(), "in/scan.png", Some(&flipped))
+                .redeem_upload(vault(), "in/scan.png", Some(&flipped))
                 .map(|redeemed| redeemed.rule),
             Err(LinkRefusal::Invalid)
         );
         assert_eq!(
-            links.verify_download(&key, vault(), "in/scan.png", Some(&query)),
+            links.verify_download(vault(), "in/scan.png", Some(&query)),
             Err(LinkRefusal::Invalid)
         );
 
-        let download = links.mint_download(&key, BASE, vault(), "in/scan.png");
+        let download = links.mint_download(AGENT, BASE, vault(), "in/scan.png");
         assert_eq!(
             links
-                .redeem_upload(&key, vault(), "in/scan.png", Some(&query_of(&download)))
+                .redeem_upload(vault(), "in/scan.png", Some(&query_of(&download)))
                 .map(|redeemed| redeemed.rule),
             Err(LinkRefusal::Invalid),
             "a download link is not an upload link"
@@ -880,15 +870,13 @@ mod tests {
 
     #[test]
     fn an_expired_upload_link_is_refused_and_not_spent() {
-        let config = RuntimeConfig::for_tests();
         let links = TransferLinks::new();
-        let key = links.key(&config, TOKEN);
-        let link = mint(&key, BASE, vault(), "in/scan.png", upload_grant(7), 1_000);
+        let link = links.mint_at(AGENT, BASE, vault(), "in/scan.png", upload_grant(7), 1_000);
         let query = query_of(&link);
         let late = 1_000 + LINK_LIFETIME.as_secs() + 1;
         assert_eq!(
             links
-                .redeem_upload_at(&key, vault(), "in/scan.png", Some(&query), late)
+                .redeem_upload_at(vault(), "in/scan.png", Some(&query), late)
                 .map(|redeemed| redeemed.rule),
             Err(LinkRefusal::Expired)
         );
@@ -897,104 +885,67 @@ mod tests {
 
     #[test]
     fn spent_uploads_are_forgotten_once_they_could_no_longer_verify() {
-        let config = RuntimeConfig::for_tests();
         let links = TransferLinks::new();
-        let key = links.key(&config, TOKEN);
-        let link = mint(&key, BASE, vault(), "a.png", upload_grant(1), 1_000);
+        let link = links.mint_at(AGENT, BASE, vault(), "a.png", upload_grant(1), 1_000);
         links
-            .redeem_upload_at(&key, vault(), "a.png", Some(&query_of(&link)), 1_000)
+            .redeem_upload_at(vault(), "a.png", Some(&query_of(&link)), 1_000)
             .expect("first use");
-        let later = mint(&key, BASE, vault(), "b.png", upload_grant(2), 2_000);
+        let later = links.mint_at(AGENT, BASE, vault(), "b.png", upload_grant(2), 2_000);
         links
-            .redeem_upload_at(&key, vault(), "b.png", Some(&query_of(&later)), 2_000)
+            .redeem_upload_at(vault(), "b.png", Some(&query_of(&later)), 2_000)
             .expect("second link");
         let spent = links.spent_uploads.lock().expect("lock");
         assert_eq!(spent.len(), 1, "the first link's record was pruned");
     }
 
     #[test]
-    fn every_link_dies_when_the_mcp_token_changes_even_back_to_its_old_value() {
-        let config = RuntimeConfig::for_tests();
+    fn a_link_names_the_agent_key_that_asked_for_it_and_cannot_be_given_another() {
         let links = TransferLinks::new();
-        let set_token = |token: &str| {
-            config
-                .save([(TOKEN_KEY.to_string(), token.to_string())])
-                .expect("save token");
-        };
-        set_token("token-a");
-        let key = links.key(&config, "token-a");
-        let download = links.mint_download(&key, BASE, vault(), "a.pdf");
+        let link = links.mint_download(AGENT, BASE, vault(), "a.pdf");
+        let query = query_of(&link);
+        assert!(query.contains("agent_key=key-1&"), "{query}");
+        for changed in [
+            query.replace("agent_key=key-1", "agent_key=key-2"),
+            query.replace("&agent_key=key-1", ""),
+        ] {
+            assert_eq!(
+                links.verify_download(vault(), "a.pdf", Some(&changed)),
+                Err(LinkRefusal::Invalid),
+                "{changed}"
+            );
+        }
+
         let upload = links.mint_upload(
-            &key,
+            AGENT,
             BASE,
             vault(),
             "b.pdf",
             false,
             UploadRequest::default(),
         );
-
-        set_token("token-b");
-        set_token("token-a");
-        let key = links.key(&config, "token-a");
-        assert_eq!(
-            links.verify_download(&key, vault(), "a.pdf", Some(&query_of(&download))),
-            Err(LinkRefusal::Invalid)
-        );
-        assert_eq!(
-            links
-                .redeem_upload(&key, vault(), "b.pdf", Some(&query_of(&upload)))
-                .map(|redeemed| redeemed.rule),
-            Err(LinkRefusal::Invalid)
-        );
-    }
-
-    /// A tool call admitted on the old token that mints after the rotation
-    /// has published reads the new revision, but still holds the old token.
-    #[test]
-    fn a_link_minted_on_the_old_token_after_a_rotation_does_not_survive_it() {
-        let config = RuntimeConfig::for_tests();
-        let links = TransferLinks::new();
-        config
-            .save([(TOKEN_KEY.to_string(), "rotated".to_string())])
-            .expect("rotate");
-        let straggler =
-            links.mint_download(&links.key(&config, "original"), BASE, vault(), "a.pdf");
-        assert_eq!(
-            links.verify_download(
-                &links.key(&config, "rotated"),
-                vault(),
-                "a.pdf",
-                Some(&query_of(&straggler))
-            ),
-            Err(LinkRefusal::Invalid)
-        );
+        let redeemed = links
+            .redeem_upload(vault(), "b.pdf", Some(&query_of(&upload)))
+            .expect("redeem");
+        assert_eq!(redeemed.key_id, AGENT);
     }
 
     #[test]
     fn a_restart_strands_every_link() {
-        let config = RuntimeConfig::for_tests();
         let before = TransferLinks::new();
-        let link = before.mint_download(&before.key(&config, TOKEN), BASE, vault(), "a.pdf");
+        let link = before.mint_download(AGENT, BASE, vault(), "a.pdf");
         let after = TransferLinks::new();
         assert_eq!(
-            after.verify_download(
-                &after.key(&config, TOKEN),
-                vault(),
-                "a.pdf",
-                Some(&query_of(&link))
-            ),
+            after.verify_download(vault(), "a.pdf", Some(&query_of(&link))),
             Err(LinkRefusal::Invalid)
         );
     }
 
     #[test]
     fn a_note_link_creates_or_replaces_under_its_signed_hash_once() {
-        let config = RuntimeConfig::for_tests();
         let links = TransferLinks::new();
-        let key = links.key(&config, TOKEN);
 
         let create = links.mint_upload(
-            &key,
+            AGENT,
             BASE,
             vault(),
             "Imports/Report.md",
@@ -1003,13 +954,13 @@ mod tests {
         );
         assert_eq!(
             links
-                .redeem_note_upload(&key, vault(), "Imports/Report.md", Some(&query_of(&create)))
+                .redeem_note_upload(vault(), "Imports/Report.md", Some(&query_of(&create)))
                 .map(|redeemed| redeemed.rule),
             Ok(NoteUploadRule::Create)
         );
 
         let replace = links.mint_note_replace(
-            &key,
+            AGENT,
             BASE,
             vault(),
             "Imports/Report.md",
@@ -1020,13 +971,13 @@ mod tests {
         assert!(query.contains("overwrite=true"), "{query}");
         assert_eq!(
             links
-                .redeem_note_upload(&key, vault(), "Imports/Other.md", Some(&query))
+                .redeem_note_upload(vault(), "Imports/Other.md", Some(&query))
                 .map(|redeemed| redeemed.rule),
             Err(LinkRefusal::Invalid)
         );
         assert_eq!(
             links
-                .redeem_note_upload(&key, vault(), "Imports/Report.md", Some(&query))
+                .redeem_note_upload(vault(), "Imports/Report.md", Some(&query))
                 .map(|redeemed| redeemed.rule),
             Ok(NoteUploadRule::Replace {
                 expected_content_hash: "abc123".to_string()
@@ -1034,7 +985,7 @@ mod tests {
         );
         assert_eq!(
             links
-                .redeem_note_upload(&key, vault(), "Imports/Report.md", Some(&query))
+                .redeem_note_upload(vault(), "Imports/Report.md", Some(&query))
                 .map(|redeemed| redeemed.rule),
             Err(LinkRefusal::Spent)
         );
@@ -1042,11 +993,9 @@ mod tests {
 
     #[test]
     fn a_replacing_note_link_cannot_lose_or_change_its_hash_or_overwrite_rule() {
-        let config = RuntimeConfig::for_tests();
         let links = TransferLinks::new();
-        let key = links.key(&config, TOKEN);
         let link = links.mint_note_replace(
-            &key,
+            AGENT,
             BASE,
             vault(),
             "a.md",
@@ -1068,7 +1017,7 @@ mod tests {
         ] {
             assert_eq!(
                 links
-                    .redeem_note_upload(&key, vault(), "a.md", Some(&tampered))
+                    .redeem_note_upload(vault(), "a.md", Some(&tampered))
                     .map(|redeemed| redeemed.rule),
                 Err(LinkRefusal::Invalid),
                 "{tampered}"
@@ -1076,26 +1025,24 @@ mod tests {
         }
         assert_eq!(
             links
-                .redeem_upload(&key, vault(), "a.md", Some(&query))
+                .redeem_upload(vault(), "a.md", Some(&query))
                 .map(|redeemed| redeemed.rule),
             Err(LinkRefusal::Invalid),
             "a note-replacing link is not an attachment link"
         );
         assert_eq!(
-            links.verify_download(&key, vault(), "a.md", Some(&query)),
+            links.verify_download(vault(), "a.md", Some(&query)),
             Err(LinkRefusal::Invalid)
         );
     }
 
     #[test]
     fn a_plain_overwriting_link_never_replaces_a_note() {
-        let config = RuntimeConfig::for_tests();
         let links = TransferLinks::new();
-        let key = links.key(&config, TOKEN);
-        let link = links.mint_upload(&key, BASE, vault(), "a.md", true, UploadRequest::default());
+        let link = links.mint_upload(AGENT, BASE, vault(), "a.md", true, UploadRequest::default());
         assert_eq!(
             links
-                .redeem_note_upload(&key, vault(), "a.md", Some(&query_of(&link)))
+                .redeem_note_upload(vault(), "a.md", Some(&query_of(&link)))
                 .map(|redeemed| redeemed.rule),
             Err(LinkRefusal::Invalid)
         );
@@ -1103,10 +1050,8 @@ mod tests {
 
     #[test]
     fn a_repeated_or_malformed_parameter_is_invalid() {
-        let config = RuntimeConfig::for_tests();
         let links = TransferLinks::new();
-        let key = links.key(&config, TOKEN);
-        let link = links.mint_download(&key, BASE, vault(), "a.pdf");
+        let link = links.mint_download(AGENT, BASE, vault(), "a.pdf");
         let query = query_of(&link);
         for bad in [
             format!("{query}&expires=1"),
@@ -1115,7 +1060,7 @@ mod tests {
             query.replace("signature=", "signature=%%"),
         ] {
             assert_eq!(
-                links.verify_download(&key, vault(), "a.pdf", Some(&bad)),
+                links.verify_download(vault(), "a.pdf", Some(&bad)),
                 Err(LinkRefusal::Invalid),
                 "{bad}"
             );
@@ -1132,9 +1077,8 @@ mod tests {
     #[test]
     fn an_upload_link_remembers_who_asked_for_it_and_why_without_changing_its_url() {
         let links = TransferLinks::new();
-        let key = links.key(&RuntimeConfig::for_tests(), "token");
         let named = links.mint_upload(
-            &key,
+            AGENT,
             BASE,
             vault(),
             "in/scan.png",
@@ -1142,7 +1086,7 @@ mod tests {
             claude_code(Some("file the scan")),
         );
         let unnamed = links.mint_upload(
-            &key,
+            AGENT,
             BASE,
             vault(),
             "in/scan.png",
@@ -1150,7 +1094,7 @@ mod tests {
             UploadRequest::default(),
         );
         let replace = links.mint_note_replace(
-            &key,
+            AGENT,
             BASE,
             vault(),
             "a.md",
@@ -1158,7 +1102,7 @@ mod tests {
             claude_code(Some("refresh the import")),
         );
         let summary_only = links.mint_upload(
-            &key,
+            AGENT,
             BASE,
             vault(),
             "b.md",
@@ -1183,7 +1127,7 @@ mod tests {
         assert_eq!(parameters(&named), parameters(&unnamed));
         assert_eq!(
             parameters(&named),
-            ["expires", "overwrite", "nonce", "signature"]
+            ["expires", "agent_key", "overwrite", "nonce", "signature"]
         );
         for link in [&named, &replace, &summary_only] {
             for given in ["claude", "file", "refresh", "import"] {
@@ -1192,17 +1136,17 @@ mod tests {
         }
 
         let redeemed = links
-            .redeem_upload(&key, vault(), "in/scan.png", Some(&query_of(&named)))
+            .redeem_upload(vault(), "in/scan.png", Some(&query_of(&named)))
             .expect("redeem the named link");
         assert_eq!(redeemed.client_name.as_deref(), Some("claude-code"));
         assert_eq!(redeemed.commit_summary.as_deref(), Some("file the scan"));
         let redeemed = links
-            .redeem_upload(&key, vault(), "in/scan.png", Some(&query_of(&unnamed)))
+            .redeem_upload(vault(), "in/scan.png", Some(&query_of(&unnamed)))
             .expect("redeem the unnamed link");
         assert_eq!(redeemed.client_name, None);
         assert_eq!(redeemed.commit_summary, None);
         let redeemed = links
-            .redeem_note_upload(&key, vault(), "a.md", Some(&query_of(&replace)))
+            .redeem_note_upload(vault(), "a.md", Some(&query_of(&replace)))
             .expect("redeem the note link");
         assert_eq!(redeemed.client_name.as_deref(), Some("claude-code"));
         assert_eq!(
@@ -1210,7 +1154,7 @@ mod tests {
             Some("refresh the import")
         );
         let redeemed = links
-            .redeem_note_upload(&key, vault(), "b.md", Some(&query_of(&summary_only)))
+            .redeem_note_upload(vault(), "b.md", Some(&query_of(&summary_only)))
             .expect("redeem the summarized link");
         assert_eq!(redeemed.client_name, None);
         assert_eq!(
@@ -1222,14 +1166,13 @@ mod tests {
     #[test]
     fn what_was_given_with_an_upload_link_is_forgotten_when_the_link_expires() {
         let links = TransferLinks::new();
-        let key = links.key(&RuntimeConfig::for_tests(), "token");
         let remembered = || links.upload_requests.lock().expect("requests").len();
 
-        let stale = mint(&key, BASE, vault(), "a.png", upload_grant(1), 1_000);
+        let stale = links.mint_at(AGENT, BASE, vault(), "a.png", upload_grant(1), 1_000);
         links.remember_request([1; NONCE_BYTES], &stale, claude_code(Some("stale")));
         assert_eq!(remembered(), 1);
 
-        let later = mint(&key, BASE, vault(), "b.png", upload_grant(2), 2_000);
+        let later = links.mint_at(AGENT, BASE, vault(), "b.png", upload_grant(2), 2_000);
         links.remember_request(
             [2; NONCE_BYTES],
             &later,
@@ -1241,12 +1184,12 @@ mod tests {
         assert_eq!(remembered(), 1, "minting drops the expired link's entry");
 
         let redeemed = links
-            .redeem_upload_at(&key, vault(), "b.png", Some(&query_of(&later)), 2_000)
+            .redeem_upload_at(vault(), "b.png", Some(&query_of(&later)), 2_000)
             .expect("redeem");
         assert_eq!(redeemed.commit_summary.as_deref(), Some("later"));
         assert_eq!(remembered(), 0, "and redeeming forgets what it returns");
         assert_eq!(
-            links.redeem_upload_at(&key, vault(), "b.png", Some(&query_of(&later)), 2_000),
+            links.redeem_upload_at(vault(), "b.png", Some(&query_of(&later)), 2_000),
             Err(LinkRefusal::Spent),
             "a spent link hands nothing back"
         );
