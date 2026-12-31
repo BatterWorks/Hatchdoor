@@ -43,6 +43,10 @@ struct SessionResponse {
     /// To go there without a sign-in page in between.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     sign_in_direct: bool,
+    /// Nobody has set the instance up since its update from 2.x, and the web
+    /// token it had opens the setup page.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    old_web_token: bool,
 }
 
 #[derive(Serialize)]
@@ -104,6 +108,7 @@ pub async fn session_handler(
                 sign_in_days: None,
                 sign_in_service: service,
                 sign_in_direct: direct.unwrap_or_default(),
+                old_web_token: state.people.takes_the_old_web_token(),
             }
         }
     };
@@ -121,6 +126,7 @@ fn session_of(actor: &Actor) -> SessionResponse {
         sign_in_days: None,
         sign_in_service: None,
         sign_in_direct: false,
+        old_web_token: false,
     }
 }
 
@@ -154,6 +160,39 @@ pub async fn check_setup_handler(
         .await
     {
         Ok(()) => no_store(StatusCode::NO_CONTENT.into_response()),
+        Err(refused) => refusal(refused),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct OldTokenRequest {
+    token: String,
+}
+
+/// The code that goes with `/setup#` in an address, and in `POST /api/v1/setup`.
+#[derive(Serialize)]
+struct SetupCodeResponse {
+    code: String,
+}
+
+/// `POST /api/v1/setup/old-token`: after an update from 2.x, trade the web
+/// token the instance had for the code of a setup link. A browser that still
+/// holds the token does this by itself, and a script does the same (ADR-14).
+pub async fn old_token_handler(
+    State(state): State<AppState>,
+    arrival: Arrival,
+    request: Result<Json<OldTokenRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(rejection) => return unreadable(&rejection),
+    };
+    let traded = state
+        .people
+        .setup_code_for_the_old_token(request.token, arrival.address)
+        .await;
+    match traded {
+        Ok(code) => no_store(Json(SetupCodeResponse { code }).into_response()),
         Err(refused) => refusal(refused),
     }
 }
@@ -321,6 +360,7 @@ fn status_of(refused: &Refused) -> StatusCode {
         | Refused::CodeNeeded
         | Refused::WrongCode(_)
         | Refused::SignInEnded
+        | Refused::WrongOldToken
         | Refused::AuthenticatorNeeded(_) => StatusCode::UNAUTHORIZED,
         Refused::NoSuchSignIn
         | Refused::NoSuchKey
@@ -369,9 +409,11 @@ fn status_of(refused: &Refused) -> StatusCode {
         | Refused::TiedAlready(_)
         | Refused::HasAPassword
         | Refused::GroupNameTaken(_) => StatusCode::CONFLICT,
-        Refused::DeadSetupLink | Refused::DeadInvite | Refused::DeadReset | Refused::DeadTrip => {
-            StatusCode::GONE
-        }
+        Refused::DeadSetupLink
+        | Refused::DeadOldToken
+        | Refused::DeadInvite
+        | Refused::DeadReset
+        | Refused::DeadTrip => StatusCode::GONE,
         Refused::Unusable { .. }
         | Refused::WrongNewCode(_)
         | Refused::NothingThere(_)

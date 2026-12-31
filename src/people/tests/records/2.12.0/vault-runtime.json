@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "vaults": {
+    "8b48edef-c04f-4899-bb8d-b86857b85a0b": {
+      "completed_at": "2027-01-14T21:00:00Z",
+      "outcome": "synchronized"
+    }
+  }
+}

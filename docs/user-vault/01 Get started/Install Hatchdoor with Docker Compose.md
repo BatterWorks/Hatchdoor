@@ -191,9 +191,9 @@ In step 3, rootless Podman needs `podman unshare chown -R 65532:65532 data model
 
 It may still break, and it can carry unfinished features. A nightly may also store its Vault list or its settings in a way an older release cannot read, so make a backup before you switch.
 
-Nightlies already sign people in the way Hatchdoor 3.0 will, with a name, a password and a code from an authenticator app, and ignore the web token. An install that comes from 2.x opens on a page that says it isn't set up yet, and you set it up with its [[#Open the setup link|setup link]]. Your agents each need [[Connect your agent|an agent key]], because the MCP password of 2.x already opens nothing in a nightly: the 30 days in which it goes on working come with 3.0 itself. Leave the `HATCHDOOR_WEB_BEARER_TOKEN` and `HATCHDOOR_MCP_BEARER_TOKEN` lines in `.env`, because 2.x needs them if you go back.
+Nightlies already sign people in the way Hatchdoor 3.0 will, with a name, a password and a code from an authenticator app, and the web token of 2.x opens only the setup page: [[How to upgrade Hatchdoor#Open the setup page after the update]]. Your agents each need [[Connect your agent|an agent key]], because the MCP password of 2.x already opens nothing in a nightly: the 30 days in which it goes on working come with 3.0 itself. Leave the `HATCHDOOR_WEB_BEARER_TOKEN` and `HATCHDOOR_MCP_BEARER_TOKEN` lines in `.env`, because 2.x needs them if you go back.
 
-The commands below use the default folders. If you set `HOST_STATE_PATH` or `HOST_CACHE_PATH`, use those folders in place of `data/state` and `data/cache`, and if you set `HATCHDOOR_SETTINGS_FILE`, use that file in place of `data/cache/settings.json`. With rootless Podman, use `podman unshare cp` and `podman unshare mv` in place of `sudo cp` and `sudo mv`.
+The commands below use the default folders, and a release of 2.x as the version you leave. A nightly keeps `settings.json` in the state folder, so from one nightly to the next the copy of that folder is enough. If you set `HOST_STATE_PATH` or `HOST_CACHE_PATH`, use those folders in place of `data/state` and `data/cache`, and if you set `HATCHDOOR_SETTINGS_FILE`, use that file in place of `data/cache/settings.json`. With rootless Podman, use `podman unshare cp` and `podman unshare mv` in place of `sudo cp` and `sudo mv`.
 
 1. Stop Hatchdoor with `docker compose stop`.
 2. Copy the state folder and `settings.json` to a new folder. Both can hold passwords and tokens, so protect the copy. The search data needs no backup. [[Understand where your data lives]] describes each folder.
@@ -213,7 +213,7 @@ Each published build also has a tag of its own that never changes, `nightly-YYYY
 
 ### Go back from a nightly
 
-Stop Hatchdoor and change the image line to the dated tag of an earlier nightly, or to `latest` for the newest release. Then run `docker compose pull` and `docker compose up -d`. Your notes stay as they are.
+Stop Hatchdoor and change the image line to the dated tag of an earlier nightly, or to `latest` for the newest release. Then run `docker compose pull` and `docker compose up -d`. Your notes stay as they are. For a release of 2.x, first put back what it needs: [[How to upgrade Hatchdoor#Go back from 3.0 to 2.x]].
 
 If the older build cannot read what the nightly stored, put back only the file at fault. Stop Hatchdoor, run the commands for that file, then run `docker compose up -d`. They keep the nightly's file beside it, in case you return to a nightly.
 
@@ -224,11 +224,11 @@ sudo mv data/state/vaults.json data/state/vaults.json.nightly
 sudo cp -a backup-before-nightly/state/vaults.json data/state/vaults.json
 ```
 
-Hatchdoor does not start, and the log names `settings.json` or a setting. Without a backed-up `settings.json`, run only the first command:
+Hatchdoor does not start, and the log names `settings.json` or a setting. These commands put back the file of an older nightly, from the copy of the state folder. If the copy has none, run only the first one:
 
 ```bash
-sudo mv data/cache/settings.json data/cache/settings.json.nightly
-sudo cp -a backup-before-nightly/settings.json data/cache/settings.json
+sudo mv data/state/settings.json data/state/settings.json.nightly
+sudo cp -a backup-before-nightly/state/settings.json data/state/settings.json
 ```
 
 You lose the changes you made since the backup in the Vault list or in Settings, whichever you put back, and make them again. A Vault you added on the nightly leaves the list. If Hatchdoor downloaded it from Git, its notes are still in `people`, or in `data/state/vaults` without a people folder, and adding it again downloads a second copy, so first copy any note that was not yet pushed.

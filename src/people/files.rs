@@ -267,6 +267,9 @@ pub struct Records {
     /// The service that is connected. From its own file, or from the
     /// environment, which wins.
     pub service: Option<SignInService>,
+    /// The fingerprint of the web token of 2.x, from the update until somebody
+    /// finished the setup.
+    pub old_web_token: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -277,6 +280,9 @@ struct PeopleFile {
     /// their groups is one write.
     #[serde(default)]
     groups: Vec<GroupOnFile>,
+    /// Here, so that the first person and its end are one write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    old_web_token: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -340,11 +346,17 @@ pub fn load(state_dir: &Path) -> Loaded {
             keys,
             rules: SignInRules::default(),
             service,
+            old_web_token: people.old_web_token,
         })),
         (Err(damage), _) | (_, Err(damage)) => Loaded::Damaged(damage),
         // Nobody is on file, so there is no sign-in to miss: a first start that
         // was cut between its two writes.
-        (Ok(Some(people)), Ok(None)) if people.people.is_empty() => Loaded::Usable(Box::default()),
+        (Ok(Some(people)), Ok(None)) if people.people.is_empty() => {
+            Loaded::Usable(Box::new(Records {
+                old_web_token: people.old_web_token,
+                ..Records::default()
+            }))
+        }
         (Ok(None), Ok(Some(_))) => Loaded::Damaged(missing(&state_dir.join(PEOPLE_FILE))),
         (Ok(Some(_)), Ok(None)) => Loaded::Damaged(missing(&state_dir.join(SIGN_INS_FILE))),
     }
@@ -392,17 +404,14 @@ pub fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
     serde_json::from_slice(&bytes).map(Some).map_err(damaged)
 }
 
-pub fn write_people(
-    state_dir: &Path,
-    people: &[Person],
-    groups: &[GroupOnFile],
-) -> Result<(), String> {
+pub fn write_people(state_dir: &Path, records: &Records) -> Result<(), String> {
     write_json(
         &state_dir.join(PEOPLE_FILE),
         &PeopleFile {
             schema_version: SCHEMA_VERSION,
-            people: people.to_vec(),
-            groups: groups.to_vec(),
+            people: records.people.clone(),
+            groups: records.groups.clone(),
+            old_web_token: records.old_web_token.clone(),
         },
         None,
     )

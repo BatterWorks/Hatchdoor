@@ -546,6 +546,12 @@ impl VaultRegistrySnapshot {
         self.revision
     }
 
+    /// The empty list of [`VaultRegistryStore::initialize_empty`], with no change
+    /// since.
+    pub(crate) fn is_untouched(&self) -> bool {
+        self.vaults.is_empty() && self.revision == 1
+    }
+
     pub fn vault_ids(&self) -> impl ExactSizeIterator<Item = VaultId> + '_ {
         self.vaults.keys().copied()
     }

@@ -49,6 +49,16 @@ impl Refused {
                 "This setup link no longer works. It was used already, or it is more than 24 hours old.".to_string(),
                 None,
             ),
+            Refused::WrongOldToken => (
+                "wrong_old_token",
+                "That isn't the access token this Hatchdoor had before the update. Check it, then try again.".to_string(),
+                Some("token"),
+            ),
+            Refused::DeadOldToken => (
+                "old_token_dead",
+                "The old access token no longer opens anything here. Sign in, or use the setup link if nobody has set up this Hatchdoor yet.".to_string(),
+                None,
+            ),
             Refused::Unusable { field, message } => (
                 "unusable",
                 message.to_string(),

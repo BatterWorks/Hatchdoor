@@ -992,12 +992,13 @@ backend checks.
 
 **Kind:** infrastructure/runtime state.
 
-**Owned paths:** `src/runtime_config.rs`.
+**Owned paths:** `src/runtime_config.rs`, `src/settings_place.rs` (which file holds the
+settings, and taking over the one 2.x kept in the cache folder, #1050).
 
 **Public contract:** `RuntimeConfig`, `ConfigSnapshot`, `ResolvedSetting`,
 `SettingSource`, `Environment`, `SETTINGS_SCHEMA`, `live_settings_defaults`,
 `RETIRED_SETTINGS`,
-`settings_file_path`, `is_truthy`, and the versioned
+`SettingsPlace`, `StartingSettings`, `is_truthy`, and the versioned
 `settings.json` file format. `RuntimeConfig::snapshot` gives one immutable,
 lock-free configuration view to bind at the start of an operation;
 `RuntimeConfig::save` serializes writes, persists first, then publishes the
@@ -1021,7 +1022,9 @@ setup respectively.
 **Consumers:** runtime composition constructs the startup instance. The
 settings HTTP API and the archive, index, MCP, and git live consumers bind a
 snapshot in their respective capability boundaries. People and access compares the
-startup snapshot with the one before (#1044). The legacy single-Vault
+startup snapshot with the one before (#1044). `src/settings_place.rs` reads
+`InstanceStateStore`, `people::saved_copies` and the registry step's
+`holds_an_unconverted_install` to tell an update from 2.x. The legacy single-Vault
 import reads one startup snapshot and removes migrated stored keys only after
 the Vault registry commit succeeds.
 
@@ -1031,12 +1034,15 @@ consume it as live settings are integrated; no consumer may re-read process
 environment variables after startup.
 
 **Invariants:** environment values that are non-empty after trimming are
-captured once and remain pinned above stored values. The store lives beside the
-cache database unless the deployment-only override selects another path; it is
+captured once and remain pinned above stored values. The store lives in the state
+folder unless the deployment-only override selects another path. The one 2.x kept
+beside the cache database is read once, never written, and `instance.json` section
+`settings` says that this happened (#1050). It is
 created with `0600` permissions on Unix. Corrupt, unsupported, and future
 schemas fail with recovery guidance and are never overwritten.
 
-**Validation:** `cargo test runtime_config`, followed by the full backend
+**Validation:** `cargo test runtime_config`, `cargo test settings_place` and
+`cargo test update_from_2x`, followed by the full backend
 checks.
 
 ### Instance settings
@@ -1153,6 +1159,8 @@ operations, `edit_prepared` with its `PendingEdit` and
 #638), store-owned `vault_path` resolution for runtime consumers, the
 crate-private `ensure_outside_instance_state` containment check the folder
 listing reuses to hide instance state, the crate-private
+`vault_migration::holds_an_unconverted_install`, which `src/settings_place.rs` and
+runtime composition ask before anything is written (#1050), the crate-private
 `canonical_or_normalized` path resolution the management core's agent mount
 rule reuses (#700),
 a remote-backed source's own `poll_interval_secs` (issue #97's reopening
@@ -1380,7 +1388,7 @@ connection added by #426.
 **Public contract:** `INSTANCE_STATE_SCHEMA_VERSION`,
 `INSTANCE_STATE_FILE_NAME`, `UNRECORDED_UPGRADE_FROM`,
 `InstanceStateStore` (`new`, `beside_registry`, `path`, `record_start`,
-`section`, `write_section`), `VersionRecord` (`current`, `previous`,
+`last_version`, `section`, `write_section`), `VersionRecord` (`current`, `previous`,
 `fresh_install`, `after_start`, and a `Default` of the running version with no
 history), `base_version`, which reads `2.8.0 (dev abc123)` as `2.8.0`,
 `InstanceStateStore::remove_section`, which drops one section and writes
@@ -1476,7 +1484,7 @@ followed by the full backend checks.
 
 **Status:** Added by #1034 (ADR-58, ADR-61, ADR-62). Later tickets of the 3.0
 people programme extend it: codes and password rules (#1035, built), the "You" page
-(#1036, built), adding people (#1037, built), getting back in (#1038, built), access to Vaults (#1039, built), groups (#1040, built), home folders (#1041, built), agent keys (#1042, built), the levels manage and admin of one (#1043, built), who did what (#1044, built), wrong guesses (#1045, built), the Security page and the rules for signing in (#1046, built), the outside sign-in service (#1047, built), that service as the only way in (#1048, built), its sign-out message, changing it and removing a tie (#1049, built).
+(#1036, built), adding people (#1037, built), getting back in (#1038, built), access to Vaults (#1039, built), groups (#1040, built), home folders (#1041, built), agent keys (#1042, built), the levels manage and admin of one (#1043, built), who did what (#1044, built), wrong guesses (#1045, built), the Security page and the rules for signing in (#1046, built), the outside sign-in service (#1047, built), that service as the only way in (#1048, built), its sign-out message, changing it and removing a tie (#1049, built), the update from 2.x and the way back (#1050, built).
 
 **Kind:** core/security. The fifth core beside those of ADR-19.
 
@@ -1499,10 +1507,12 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/invite.rs`
 - `src/people/managing.rs`
 - `src/people/one_time_link.rs`
+- `src/people/old_web_token.rs`
 - `src/people/own_page.rs`
 - `src/people/password_rules.rs`
 - `src/people/refusals.rs`
 - `src/people/rules.rs`
+- `src/people/saved_copies.rs`
 - `src/people/security.rs`
 - `src/people/server_settings.rs`
 - `src/people/service_exchange.rs`
@@ -1527,6 +1537,7 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/tests/service_without_a_password.rs`
 - `src/people/tests/sign_in_service.rs`
 - `src/people/tests/stand_in_service.rs`
+- `src/people/tests/update_from_2x.rs` (with the records 2.5.0, 2.8.0 and 2.12.0 left on disk, in a folder beside it)
 - `src/people/tests/wrong_guesses.rs`
 - `src/people/tests/vault_access.rs`
 - `src/people/tests/who_did_what.rs`
@@ -1535,7 +1546,7 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/wrong_guesses.rs`
 
 **Public contract:** `PeopleAccess` (`open`, `of_a_demo`, `standing`,
-`offer_setup_link`, `check_setup_code`, `finish_setup`, `sign_in`, `actor`,
+`offer_setup_link`, `check_setup_code`, `takes_the_old_web_token`, `setup_code_for_the_old_token`, `end_sharing_of_gone_vaults`, `finish_setup`, `sign_in`, `actor`,
 `sign_out`, and for a person's own page `own_page`, `prove`, `change_password`, `add_password`, `remove_password`,
 `offer_authenticator`, `replace_authenticator`, `give_up_code`,
 `end_sign_in`, `end_other_sign_ins`, `settle_notices`, for the people of the
@@ -1562,12 +1573,12 @@ or the group a grant is to), `AddedGroup`, `VaultAccess` (`reach`,
 `NewPassword`, `Standing`, `Actor` and `PersonRef`, `Caller`, `NewSignIn`,
 `Credentials`, `NewAuthenticator`, `Key`, `WrongCode`, `Refused`, `SecurityReport`, `PasswordAlone`, `SignInService`, `NewService`, `ServiceReport`,
 `Departure`, `CameBack`, `Arrived`, `HalfWayIn`, `CodeAlong`, `ListedTie` and `TRIP_LASTS`, the rules for signing in (`SignInRules`, `SECOND_STEP`,
-`SECOND_STEP_CHOICES`, `SIGN_IN_DAYS`, `LONGEST_SIGN_IN_DAYS` and `days`), and `print_fresh_setup_link` and `print_reset_link` for the
-commands on the server. On disk, in the state folder: `people.json`, `sign-ins.json`,
+`SECOND_STEP_CHOICES`, `SIGN_IN_DAYS`, `LONGEST_SIGN_IN_DAYS` and `days`), `print_fresh_setup_link` and `print_reset_link` for the
+commands on the server, and `saved_copies` (`left_by_2x`, `note_a_fresh_start`, `save` with its `Record`), which runtime composition calls before the Vault list or anything else is written, and `came_from_2x` and `nobody_is_on_file`, which `src/settings_place.rs` asks. On disk, in the state folder: `people.json`, `sign-ins.json`,
 `vault-access.json` and `agent-keys.json` (versioned, replaced whole in one step), `activity.jsonl` (one JSON object per
 line, only ever added to), `reset-links.json` (written by the command alone),
 `sign-in-service.json` (the service an admin connected in the web app, with its secret),
-`setup-link.txt` and `setup-link-fresh.txt`, all mode 0600, and four sections of `instance.json`: `people`, which says the people files
+`setup-link.txt` and `setup-link-fresh.txt`, all mode 0600, `saved-copies/<version>_<moment>/` with the 2.x record as it was before an update (mode 0700, the three newest kept, #1050; it holds Git tokens and can hold the MCP token of 2.x, readable), and five sections of `instance.json`: `began_with_people`, written before the first Vault list of an instance that never ran 2.x (#1050), `people`, which says the people files
 were written once, `sign_in_rules`, the rules for signing in as the last start or save left them (#1046), `sign_in_service`, the service as the last start or change left it, with a slow fingerprint of its secret (#1047), and `environment_settings`, the live settings the last start knew, each with a
 fingerprint of the value the environment gave it (#1044).
 
@@ -4713,14 +4724,15 @@ behavior — and nothing else. `demo_analytics.rs` answers
 `Cache-Control: no-store`; `server.rs` mounts it in demo mode only, so a
 regular install answers that address with a bare `404`. `people.rs` (#1034)
 serves `GET /api/v1/session`, `POST /api/v1/setup/check`, `POST
-/api/v1/setup`, `POST /api/v1/sign-in` and `POST /api/v1/sign-out`, where
-the session, the setup and the sign-in name the person by `id`,
+/api/v1/setup`, `POST /api/v1/setup/old-token` (#1050: the web token of 2.x for
+the code of a setup link), `POST /api/v1/sign-in` and `POST /api/v1/sign-out`, where
+the session (with `old_web_token` while that token serves), the setup and the sign-in name the person by `id`,
 `sign_in_name` and `admin`: open routes,
 16 KiB a body, `Cache-Control: no-store`, at most four password checks at a
 time, and refusals as `{code, error, field?, authenticator?}` with the codes
 `wrong_name_or_password`, `authenticator_code_needed`,
 `authenticator_setup_needed` (the one that carries `authenticator`: `{key,
-address, scan}`), `wrong_authenticator_code` (#1035), `not_set_up`, `setup_link_dead`, `unusable`,
+address, scan}`), `wrong_authenticator_code` (#1035), `not_set_up`, `setup_link_dead`, `wrong_old_token`, `old_token_dead`, `unusable`,
 `people_files_damaged` and `internal_error`. `own_page.rs` (#1036) serves
 `GET /api/v1/me` and the changes under it, behind `require_sign_in`, with
 refusals of the same shape and the codes `proof_needed`, `wrong_proof`,
@@ -6104,7 +6116,9 @@ prompt; change the two together.
 new field. Contract changes must list the backend serializer and all frontend
 consumers. New feature-local types should remain local unless genuinely shared.
 
-**Invariants:** no credential in an address, in storage or in page memory. The
+**Invariants:** no credential in an address, in storage or in page memory, but for the token
+the web app of 2.x left in storage: Signing in alone reads it, sends it to
+`/api/v1/setup/old-token` and removes it once the server is set up (#1050). The
 unauthorized notification fires only for a refusal answering a request sent
 since the last sign-in (`noteSignedIn`), so answers in flight from before it
 cannot lock the new session (#339). `noteSignedInAgain` is that same call over an
@@ -6131,6 +6145,7 @@ not verify Rust-to-TypeScript wire compatibility.
 - `frontend/src/features/signing-in/passwordRules.ts`
 - `frontend/src/features/signing-in/SignInPage.tsx`
 - `frontend/src/features/signing-in/SetupPage.tsx`
+- `frontend/src/features/signing-in/UpdatedPage.tsx`
 - `frontend/src/features/signing-in/InvitePage.tsx`
 - `frontend/src/features/signing-in/ResetPage.tsx`
 - `frontend/src/features/signing-in/SentLink.tsx`
@@ -6162,7 +6177,7 @@ not verify Rust-to-TypeScript wire compatibility.
 - `frontend/src/lib/appPerson.ts`
 
 **Public contract:** `SignedOutPage`, what a browser that is not signed in sees
-(the sign-in page, "This Hatchdoor isn't set up yet" or "Nobody can sign in
+(the sign-in page, "This Hatchdoor isn't set up yet", "Hatchdoor was updated" (#1050) or "Nobody can sign in
 right now", as `GET /api/v1/session` answers); `SetupRoute`, the page `/setup`
 that a setup link opens; `InviteRoute`, the page `/invite` that an invite link
 opens (#1037), and `ResetRoute`, the page `/reset` that a reset link opens (#1038),
@@ -8700,8 +8715,8 @@ packet scope:
   `HATCHDOOR_DEV_BACKEND_PORT`.
   `scripts/dev-index.mjs` (#976) picks the dev backend's `HATCHDOOR_CACHE_DB`,
   one per fixture profile, and `HATCHDOOR_SETTINGS_FILE`, one for all. It copies
-  the backend's defaults from `src/config.rs` and `settings_file_path` in
-  `src/runtime_config.rs`, and counts rows of `vault_chunks` and
+  the backend's default index from `src/config.rs`, keeps the settings beside the
+  shared index, and counts rows of `vault_chunks` and
   `vault_embedding_progress` and reads `embedder_id` from `metadata`, as
   `src/cache/schema.rs` names them, to pick the index a new profile copies; a
   renamed table means no copy, never a failure. `scripts/dev-vaults.sh` writes the same bytes on every

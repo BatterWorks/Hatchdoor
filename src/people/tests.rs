@@ -591,6 +591,7 @@ async fn every_web_route_needs_a_sign_in() {
         "/api/v1/setup",
         "/api/v1/setup/check",
         "/api/v1/setup/leave",
+        "/api/v1/setup/old-token",
         "/api/v1/sign-in",
         "/api/v1/sign-in-service/code",
         "/api/v1/sign-in-service/leave",
@@ -1483,6 +1484,7 @@ mod service_sign_out;
 mod service_without_a_password;
 mod sign_in_service;
 pub(super) mod stand_in_service;
+mod update_from_2x;
 mod vault_access;
 mod who_did_what;
 mod wrong_guesses;

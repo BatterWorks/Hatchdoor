@@ -613,6 +613,71 @@ pub enum VaultChange {
     RecoveryBranch,
 }
 
+impl PeopleAccess {
+    /// End what is shared of every Vault that is not among `known`: 2.x took it
+    /// off the list while this instance was back on that version. Its owner
+    /// stays on file.
+    pub fn end_sharing_of_gone_vaults(&self, known: &[VaultId]) {
+        let is_gone =
+            |vault: &VaultOnFile| !vault.grants.is_empty() && !known.contains(&vault.vault_id);
+        let gone: Vec<VaultId> = {
+            let on_file = self.on_file();
+            let vaults = on_file.records.iter().flat_map(|records| &records.vaults);
+            vaults
+                .filter(|vault| is_gone(vault))
+                .map(|vault| vault.vault_id)
+                .collect()
+        };
+        if gone.is_empty() {
+            return;
+        }
+        let names = self.last_names_of(&gone);
+        let act = AccessAct {
+            // Nobody asked for it, so the entries name the server.
+            who: &Who::Visitor,
+            from: &CameFrom::default(),
+            now: self.inner.clock.now(),
+        };
+        let ended = self.change(Unsaved::Undone, |records| {
+            let end = |vault| act.end_all_sharing(records, vault);
+            Ok(names.iter().flat_map(end).collect())
+        });
+        if let Err(error) = ended {
+            tracing::error!(
+                "Could not end the sharing of {} Vaults that are gone: {}",
+                gone.len(),
+                error.told().message
+            );
+        }
+    }
+
+    /// What the activity record last called them: they are on no list.
+    fn last_names_of(&self, vaults: &[VaultId]) -> Vec<NamedVault> {
+        let state_dir = self.inner.state_dir.as_deref();
+        let record = state_dir.map_or_else(|| Ok(Vec::new()), activity::read);
+        let record = record.unwrap_or_else(|error| {
+            tracing::warn!("{error}");
+            Vec::new()
+        });
+        let name_of = |id: VaultId| {
+            let id = id.to_string();
+            let about = record
+                .iter()
+                .rev()
+                .find(|entry| entry["vault"]["vault_id"] == *id)?;
+            let name = about["new_name"]
+                .as_str()
+                .or(about["vault"]["name"].as_str());
+            name.map(str::to_string)
+        };
+        let named = |id: &VaultId| NamedVault {
+            id: *id,
+            name: name_of(*id),
+        };
+        vaults.iter().map(named).collect()
+    }
+}
+
 /// Who changes access to a Vault, from where and when.
 struct AccessAct<'a> {
     who: &'a Who,
@@ -675,7 +740,7 @@ impl AccessAct<'_> {
     fn bare_entry(&self, action: Action) -> Entry {
         match self.who {
             Who::Known(by) => by.entry(action, self.from, self.now),
-            // Never written: a visitor changes nothing.
+            // A visitor changes nothing, so this is a start of the server.
             _ => Entry::new(
                 action,
                 EntryActor::SERVER,

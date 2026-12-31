@@ -51,8 +51,15 @@ impl PeopleAccess {
             .filter(|(key, set)| before.get(*key).is_some_and(|earlier| earlier != *set))
             .map(|(key, _)| key.clone())
             .collect();
+        // Back from 2.x, whose copy of the bookkeeping file holds none, there is
+        // nothing to compare with. A guess would tell the admins at each return
+        // that a rule was lifted. Only the operator, who made that trip, can have
+        // changed one meanwhile.
+        let knows_the_last_rules = instance_state
+            .section::<SignInRules>(rules::SECTION)
+            .is_some();
         if let Some(records) = &mut self.on_file().records
-            && records.people.is_empty()
+            && (records.people.is_empty() || !knows_the_last_rules)
             && let Ok(rules) = SignInRules::from_snapshot(settings)
         {
             records.rules = rules;

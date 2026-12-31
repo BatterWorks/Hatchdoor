@@ -46,6 +46,9 @@ pub(super) fn with_vaults(names: &[&str]) -> (TempDir, Vec<String>) {
             .expect("the new Vault");
         ids.push(added);
     }
+    // It began on 3.0, so nothing here is an update from 2.x.
+    let began = json!({"schema_version": 1, "began_with_people": {"version": "3.0.0"}});
+    std::fs::write(state_file(&data, "instance.json"), began.to_string()).expect("instance.json");
     (data, ids)
 }
 

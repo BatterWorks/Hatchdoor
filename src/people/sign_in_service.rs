@@ -629,9 +629,9 @@ impl PeopleAccess {
         let last = store.section::<Option<LastRun>>(SECTION);
         let same = match (&last, &service) {
             (Some(Some(last)), Some(service)) => service.is_same_as(last),
-            (Some(None) | None, None) => true,
-            // The one on file was recorded when an admin connected it.
-            (None, Some(service)) => nobody || !service.set_on_server,
+            (Some(None), None) => true,
+            // Nobody can have come in through another.
+            (None, _) => nobody,
             _ => false,
         };
         let changed = self.change(Unsaved::Kept, |records| {
@@ -639,9 +639,8 @@ impl PeopleAccess {
             if same {
                 return Ok(Vec::new());
             }
-            let last = last.as_ref().and_then(Option::as_ref);
             let now = self.inner.clock.now();
-            Ok(records.meet_another_service(last, now))
+            Ok(records.meet_another_service(last.as_ref().map(Option::as_ref), now))
         });
         if let Err(refused) = changed {
             // The next start finds the same change and tries again.
@@ -707,8 +706,13 @@ impl Records {
 
     /// The entries of a start that found [`Records::service`] changed since
     /// `last`. Another address is another service: the sign-ins made through the
-    /// one before end, and its ties wait.
-    fn meet_another_service(&mut self, last: Option<&LastRun>, now: SystemTime) -> Vec<Entry> {
+    /// one before end, and its ties wait. Without a `last`, as after a trip back
+    /// to 2.x, a service somebody here is tied to is not a new one.
+    fn meet_another_service(
+        &mut self,
+        last: Option<Option<&LastRun>>,
+        now: SystemTime,
+    ) -> Vec<Entry> {
         let entry = |action| {
             Entry::new(
                 action,
@@ -718,16 +722,22 @@ impl Records {
                 now,
             )
         };
-        let (action, name) = match (&self.service, last) {
-            (Some(service), None) => (Action::ServiceConnected, &service.name),
-            (Some(service), Some(_)) => (Action::ServiceChanged, &service.name),
-            (None, Some(last)) => (Action::ServiceDisconnected, &last.name),
-            (None, None) => return Vec::new(),
+        let change = match (&self.service, last) {
+            // The one on file was recorded when an admin connected it.
+            (Some(service), None) if !service.set_on_server || self.is_tied_to(service) => None,
+            (Some(service), None | Some(None)) => Some((Action::ServiceConnected, &service.name)),
+            (Some(service), Some(Some(_))) => Some((Action::ServiceChanged, &service.name)),
+            (None, Some(Some(last))) => Some((Action::ServiceDisconnected, &last.name)),
+            (None, None) => None,
+            (None, Some(None)) => return Vec::new(),
         };
-        let mut entries = vec![Entry {
-            service: Some(name.clone()),
-            ..entry(action)
-        }];
+        let mut entries: Vec<Entry> = change
+            .map(|(action, name)| Entry {
+                service: Some(name.clone()),
+                ..entry(action)
+            })
+            .into_iter()
+            .collect();
         let here = self.service.as_ref().map(|service| service.address.clone());
         let ended = self.end_those(|each| came_through_another(each, here.as_deref()));
         for (person, signed_out) in ended {
@@ -738,6 +748,11 @@ impl Records {
             });
         }
         entries
+    }
+
+    fn is_tied_to(&self, service: &SignInService) -> bool {
+        let mut here = self.people.iter().filter(|person| person.is_here());
+        here.any(|person| person.tie_with(Some(service)).is_some())
     }
 
     /// End the sign-ins `ends` picks, and say whose they were.

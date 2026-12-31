@@ -59,6 +59,11 @@ pub fn live_file(state_dir: &Path, now: SystemTime) -> Option<PathBuf> {
     live(state_dir, now).map(|(path, _)| path)
 }
 
+/// The code of the link that works at `now`.
+pub fn live_code(state_dir: &Path, now: SystemTime) -> Option<String> {
+    live(state_dir, now).map(|(_, written)| written.code)
+}
+
 /// Whether `code` is the one in the link that works at `now`.
 pub fn is_live(state_dir: &Path, code: &str, now: SystemTime) -> bool {
     live(state_dir, now).is_some_and(|(_, written)| {

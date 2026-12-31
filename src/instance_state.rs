@@ -331,6 +331,12 @@ impl InstanceStateStore {
         record
     }
 
+    /// The version that ran here last, before this start is recorded.
+    pub fn last_version(&self) -> Option<String> {
+        self.section::<VersionRecord>(VERSIONS_SECTION)
+            .map(|record| record.current)
+    }
+
     /// The section stored under `name`, or `None` when there is no usable
     /// file, no such section, or a section of another shape.
     pub fn section<T: DeserializeOwned>(&self, name: &str) -> Option<T> {

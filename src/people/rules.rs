@@ -28,7 +28,7 @@ pub const LONGEST_SIGN_IN_DAYS: u32 = 30;
 
 /// The section of the instance's bookkeeping file with the rules it last ran
 /// with. A start under others is a change like one in the web app.
-const SECTION: &str = "sign_in_rules";
+pub(super) const SECTION: &str = "sign_in_rules";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignInRules {

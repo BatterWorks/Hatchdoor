@@ -50,7 +50,9 @@ impl fmt::Display for RegistryStartupError {
                 "This install still has the single-Vault setup of Hatchdoor 2.4.x or earlier, \
                  which this version cannot convert. Upgrade to a 2.5.0 to 2.7.x release first and \
                  start it once, so it moves your Vault into the Vault registry, then upgrade to \
-                 2.8.0 or later. Nothing was changed. See {LEGACY_MIGRATION_DOC_URL}"
+                 2.8.0 or later. If this install ran a later version and lost its state folder \
+                 instead, move the old settings.json aside and start again. \
+                 Nothing was changed. See {LEGACY_MIGRATION_DOC_URL}"
             ),
             Self::Registry(error) => error.fmt(formatter),
             Self::Storage(message) => formatter.write_str(message),
@@ -88,16 +90,21 @@ pub fn prepare_registry(
         }
     }
 
-    let snapshot = runtime_config.snapshot();
-    if RETIRED_GIT_LANE_STORED_KEYS.iter().any(|key| {
-        snapshot
-            .setting(key)
-            .is_some_and(|setting| setting.source == SettingSource::Stored)
-    }) {
+    if holds_an_unconverted_install(&runtime_config.snapshot()) {
         return Err(RegistryStartupError::UnconvertedLegacyInstall);
     }
     purge_retired_settings(runtime_config);
     Ok(VaultRegistryState::Ready(registry.initialize_empty(0)?))
+}
+
+/// Whether settings found without a registry are those of a single-Vault
+/// release, 2.4.x or earlier (ADR-40 decision 3).
+pub(crate) fn holds_an_unconverted_install(snapshot: &ConfigSnapshot) -> bool {
+    RETIRED_GIT_LANE_STORED_KEYS.iter().any(|key| {
+        snapshot
+            .setting(key)
+            .is_some_and(|setting| setting.source == SettingSource::Stored)
+    })
 }
 
 /// The warning naming each retired setting stored in `settings.json`, or

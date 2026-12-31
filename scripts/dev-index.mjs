@@ -8,7 +8,8 @@
 // of the profile it leaves. A profile's first index starts as a copy of the
 // one that holds most of its Vaults, so that those are not embedded again.
 //
-// The settings file sits beside the index by default. It holds what Settings
+// The settings file sits beside the shared index unless `.env` names another,
+// not in the state folder as in production. It holds what Settings
 // saves, the MCP switches among it, which is not a profile's, so it stays
 // where it is without profiles.
 

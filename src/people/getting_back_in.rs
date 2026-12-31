@@ -573,8 +573,8 @@ pub fn print_reset_link(
         }
         Loaded::Damaged(damage) => {
             return Err(format!(
-                "No reset link was made: {damage}. Put back the state folder from a backup, then \
-                 restart Hatchdoor."
+                "No reset link was made: {damage}. {}",
+                saved_copies::what_to_put_back(state_dir)
             ));
         }
     };

@@ -45,7 +45,7 @@ If the log names a setting that starts with `HATCHDOOR_SIGN_IN_SERVICE_`, the si
 
 If the log names `HATCHDOOR_SEARCH_MODEL_URL` or `HATCHDOOR_SEARCH_MODEL_NAME`, the external search model settings in `.env` cannot be used: one is set without the other, the address does not start with `http://` or `https://`, or it carries a user name and password. The message says which. Fix the line it names, or remove both to use the built-in search model. See [[Settings and environment variables reference#External search model (environment-only)]].
 
-If the log says `This install still has the single-Vault setup of Hatchdoor 2.4.x or earlier`, the install is too old to upgrade straight to this version. Hatchdoor stops rather than open on an empty screen that would look like lost notes. Nothing was changed. Fix: run a 2.5.0 to 2.7.x image once, which moves your Vault into the Vault list, then upgrade to this version again.
+If the log says `This install still has the single-Vault setup of Hatchdoor 2.4.x or earlier`, the install is too old to upgrade straight to this version. Hatchdoor stops rather than open on an empty screen that would look like lost notes. Nothing was changed. Fix: run a 2.5.0 to 2.7.x image once, which moves your Vault into the Vault list, then upgrade to this version again. If you ran a later version before and lost the state folder, move the old `settings.json` aside instead and start again. It is in `data/cache`, or where `HATCHDOOR_SETTINGS_FILE` says.
 
 ## The workspace says "Vaults Unavailable"
 
@@ -129,7 +129,7 @@ A reset link works once, for 24 hours, and only the newest one works. Ask for a 
 
 Hatchdoor could not read the files that say who can sign in, `people.json` and `sign-ins.json` in its state folder. It leaves them as they are and lets nobody in, rather than start over and let the next visitor become the admin. Your notes are not affected.
 
-The log has a line that starts `Nobody can sign in:` and names the file and what is wrong with it. Fix: stop Hatchdoor, put that file back from a backup of the state folder, and start it again. An older copy also brings back the passwords and people of that day: [[How to get back in when you are locked out#A damaged file stops everyone]] says what to check afterwards.
+The log has a line that starts `Nobody can sign in:` and names the file, what is wrong with it and the copies Hatchdoor saved before an update. A copy from 2.x has no people in it, so it only helps you [[How to upgrade Hatchdoor#Go back from 3.0 to 2.x|go back to 2.x]]. Fix: stop Hatchdoor, put that file back from a backup of the state folder, and start it again. An older copy also brings back the passwords and people of that day: [[How to get back in when you are locked out#A damaged file stops everyone]] says what to check afterwards.
 
 ## Too many wrong tries
 

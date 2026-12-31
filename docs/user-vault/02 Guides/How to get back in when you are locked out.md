@@ -91,7 +91,7 @@ If your codes were moved to a phone that is not yours, those steps can ask for a
 
 ## A damaged file stops everyone
 
-"Nobody can sign in right now" means that Hatchdoor cannot read the files that say who can sign in. No reset link helps, and the command makes none: it names the file instead. Stop Hatchdoor, put that file back from a backup of the state folder (`data/state`), and start it again.
+"Nobody can sign in right now" means that Hatchdoor cannot read the files that say who can sign in. No reset link helps, and the command makes none: it names the file instead, and the copies Hatchdoor saved in `data/state/saved-copies` before an update. A copy from 2.x has no people in it and does not help here. Stop Hatchdoor, put that file back from a backup of the state folder (`data/state`), and start it again.
 
 > [!warning] An older copy brings back that day's passwords
 > `people.json` from a backup undoes, for everyone, what changed since: people added, renamed or removed, who is in which group, new passwords and new phones. Somebody you removed since then can sign in again, and so can somebody who knows a password that was changed because of it. Look through **People and groups** right after, and use the newest copy you have.

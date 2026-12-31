@@ -574,6 +574,8 @@ impl Try {
                         day.guessing.insert(id.to_string(), written_time(at));
                     }
                 }
+                // At a link nobody typed a name.
+                None if matches!(wrong, Wrong::Link) => {}
                 None => day.nobody += 1,
             }
         });

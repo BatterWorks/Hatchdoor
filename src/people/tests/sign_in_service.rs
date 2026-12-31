@@ -1024,6 +1024,72 @@ async fn the_first_start_that_names_a_service_records_it() {
     assert_eq!(entries[0]["action"], "service_connected");
 }
 
+/// The bookkeeping file of 2.x, put back for a trip to that version, remembers
+/// no service. Somebody's account at it does.
+#[tokio::test]
+async fn a_service_somebody_uses_is_no_news_after_a_trip_back_to_2x() {
+    let data = data_folder();
+    let clock = stopped_clock();
+    let service = StandIn::start();
+    let (instance, mut admin) = begun(&data, &clock).await;
+    instance.stop().await;
+    let mut environment = named(&service);
+    environment.push(("HATCHDOOR_SIGN_IN_SERVICE_NAME", "Pocket ID".to_string()));
+    let instance = start_with(&data, &clock, &environment)
+        .await
+        .expect("start");
+    admin.moves_to(&instance);
+    admin.prove(&instance).await;
+    ties(&mut admin, &service, &robin()).await;
+    instance.stop().await;
+    edit(&data, "instance.json", |state| {
+        state
+            .as_object_mut()
+            .expect("sections")
+            .remove("sign_in_service");
+    });
+    let before = activity(&data).len();
+    start_with(&data, &clock, &environment)
+        .await
+        .expect("start")
+        .stop()
+        .await;
+    assert_eq!(activity(&data).len(), before);
+}
+
+/// During the trip the operator took the service out of the environment.
+#[tokio::test]
+async fn a_service_gone_since_a_trip_back_to_2x_keeps_nobody_signed_in() {
+    let data = data_folder();
+    let clock = stopped_clock();
+    let service = StandIn::start();
+    let (instance, mut admin) = begun(&data, &clock).await;
+    instance.stop().await;
+    let mut environment = named(&service);
+    environment.push(("HATCHDOOR_SIGN_IN_SERVICE_NAME", "Pocket ID".to_string()));
+    let instance = start_with(&data, &clock, &environment)
+        .await
+        .expect("start");
+    admin.moves_to(&instance);
+    admin.prove(&instance).await;
+    ties(&mut admin, &service, &robin()).await;
+    let mut phone = Browser::at(&instance, "192.168.1.30", CHROME);
+    assert_eq!(arrives(&mut phone, &service, &robin()).await, "signed_in");
+    instance.stop().await;
+    edit(&data, "instance.json", |state| {
+        state
+            .as_object_mut()
+            .expect("sections")
+            .remove("sign_in_service");
+    });
+    let instance = start_with(&data, &clock, &[]).await.expect("start");
+    phone.moves_to(&instance);
+    admin.moves_to(&instance);
+    assert!(!phone.is_in().await);
+    assert!(admin.is_in().await);
+    instance.stop().await;
+}
+
 /// Whoever is signed out goes straight to the service, once an admin says so.
 #[tokio::test]
 async fn an_admin_sends_people_straight_to_the_service_with_proof() {
