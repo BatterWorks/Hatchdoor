@@ -189,7 +189,7 @@ These refusals come on top of the ones above:
 
 ### Agent keys
 
-What **Agent keys** in Settings uses. A sign-in opens these routes and an agent key never does, so an agent cannot make or change a key. **Absent in demo mode**, like the rest of `/api/v1/me*` and `/api/v1/people*`.
+What **Agent keys** in Settings uses. A sign-in opens these routes and an agent key never does. An agent with an admin key makes and changes the keys of people who are not admins with the [[MCP tools reference#People, groups, keys and settings|MCP tools]]. **Absent in demo mode**, like the rest of `/api/v1/me*` and `/api/v1/people*`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -199,16 +199,17 @@ What **Agent keys** in Settings uses. A sign-in opens these routes and an agent 
 | POST | `/api/v1/people/{person_id}/agent-keys` | Make a key for somebody, as an admin. Body and answer as above. The key works as that person. |
 | DELETE | `/api/v1/people/{person_id}/agent-keys/{key_id}` | Cancel somebody's key, as an admin. `204`. |
 
-`level` is `read` or `read_write`. `vaults` is `"every"`, which includes Vaults shared with the person later, or `{"picked": ["<vault_id>", ...]}`. `ends_at` is a time such as `2027-03-31T22:00:00Z`, or `null` for a key that goes on until it is cancelled.
+`level` is `read`, `read_write`, `manage` or `admin`. An admin makes an `admin` key for themselves only, with `vaults` `"every"` and an `ends_at` a year away at most, and it is cancelled when they stop being an admin. `vaults` is `"every"`, which includes Vaults shared with the person later, or `{"picked": ["<vault_id>", ...]}`. `ends_at` is a time such as `2027-03-31T22:00:00Z`, or `null` for a key that goes on until it is cancelled.
 
 A key in a list has `id`, `person_id`, `name`, `level`, `vaults`, `made_at`, `made_by` (the sign-in name of the admin who made it, or `null` when its person did), `ends_at`, `ended` and `last_used_at`, which is saved at most once a minute.
 
 | Status | `code` | When |
 | --- | --- | --- |
 | `404` | `agent_key_not_found` | The person has no key with that `id`, or it was cancelled. |
+| `403` | `not_an_admin` | Somebody who is not an admin asked for an `admin` key. |
 | `409` | `agent_key_ended` | The key is past its end date, so it cannot be changed. |
 | `404` | `vault_not_found` | A picked Vault does not exist, or the person cannot reach it. |
-| `422` | `unusable` | The name is empty or longer than 100 characters, no Vault was picked, or the end date is past. `field` is `name`, `vaults` or `ends_at`. |
+| `422` | `unusable` | The name is empty or longer than 100 characters, no Vault was picked, or the end date is past. For an `admin` key also: no end date or one more than a year away, picked Vaults, or a person who is not you. `field` is `name`, `level`, `vaults` or `ends_at`. |
 
 ## Manual
 

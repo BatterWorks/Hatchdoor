@@ -143,6 +143,21 @@ To check that the connection worked, open **Settings** → **Agent access (MCP)*
 
 Continue to [[Search and change notes with your agent]] when that read-only test works. If the agent cannot connect, [[How to troubleshoot common problems#An agent can't connect over MCP]] matches the error it reports to its cause.
 
+## What a key may do
+
+You choose the level when you make a key, and can change it later.
+
+| Level | What the agent does |
+| --- | --- |
+| **Read** | Searches and reads notes. |
+| **Read and write** | Also changes notes and attachments, where you can. |
+| **Manage** | Also shares, renames and removes the Vaults you own, changes their Git settings, and adds new ones. |
+| **Admin** | Also adds and removes people, keeps the groups, and looks after everyone's Vaults. |
+
+Give an agent the lowest level that does the job. An agent reads what is in your notes, and a note can hold instructions somebody else wrote. The higher its key, the more a trick like that can do.
+
+Only an admin can choose **Admin**, for an agent of their own. Such a key always reaches every Vault that admin can open and needs an end date, a year away at most. Hatchdoor suggests 90 days. It stops at once when its person is no longer an admin. Some things stay out of its reach: other admins, any admin key, deleting the files of a Vault, and the settings that protect the server. [[The security model#Agent keys]] has the whole list.
+
 ## Change or cancel a key
 
 **Agent keys** on your own page lists your keys: what each may do, on which Vaults, when it was last used and until when it works. Select a key to change its name, its level, its Vaults or its end date. The agent keeps the same key, so there is nothing to paste again. Letting a key do more, or reach more Vaults, asks for the code from your phone.

@@ -81,6 +81,7 @@ const SURFACES = [
       "src/runtime_config.rs",
       "src/config.rs",
       "src/handlers/settings.rs",
+      "src/settings.rs",
       ".env.example",
     ],
     notes: [

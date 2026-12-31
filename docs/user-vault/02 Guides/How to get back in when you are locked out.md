@@ -72,7 +72,7 @@ When the only admin left, or cannot be reached any more, somebody who runs the s
 
 ## "This reset link no longer works"
 
-It was used already, is more than 24 hours old, or an admin cancelled it or made a newer one. The page does not say which. Ask for a new one. If you never used the link and remember your old password after all, that password still works.
+It was used already, is more than 24 hours old, an admin cancelled it or made a newer one, or you became an admin since it was made. The page does not say which. Ask for a new one. If you never used the link and remember your old password after all, that password still works.
 
 ## You did not ask for this
 

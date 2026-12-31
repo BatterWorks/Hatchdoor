@@ -109,7 +109,7 @@ First check that agent access is on in **Settings** → **Agent access (MCP)**, 
 - **`400 Bad Request`, "Bad Request: Session ID is required"**: the client sent an ordinary call with no session. The remedy is the one above: run `initialize` again.
 - **`401`, JSON-RPC error `-32001`, "Missing or unknown agent key"**: the client sends no `Authorization: Bearer <key>` header, or the key in it does not work. Look at **Settings** → **Your sign-in and agent keys** → **Agent keys**. A key that is not in the list was cancelled, and one marked as ended is past its end date. Make a new key and paste it into the client, since Hatchdoor cannot show an old one again. The MCP password of Hatchdoor 2.x is refused the same way.
 - **A write tool, such as `create_note`, returns "MCP write tools are disabled by HATCHDOOR_MCP_WRITE_ENABLED"**: MCP is connected and reading fine, but **Let assistants change notes** is off, so every key only reads. An admin turns it on in **Agent access (MCP)**.
-- **`vault_access_too_low`, "This agent key has read, and that needs read and write"**: the key's level is too low for what the agent tried. Raise it under **Agent keys** on your own page. When the message says that its person has only read, the Vault is shared with you to read, and its owner decides. When it says that no agent key can have the level yet, do it yourself in the web app.
+- **`vault_access_too_low`, "This agent key has read, and that needs read and write"**: the key's level is too low for what the agent tried. Raise it under **Agent keys** on your own page. When the message says that its person has only read, the Vault is shared with you to read, and its owner decides. When it needs manage and its person does not own the Vault, ask the owner or an admin. When it needs admin, only an admin key does it.
 - **`vault_not_found` for a Vault you know**: the key does not reach it. You picked other Vaults for that key, or the Vault is no longer shared with you.
 
 Two more are less common. **`403 Forbidden`, "Forbidden MCP origin"**: the request carried an `Origin` header that is not on the allow-list (`HATCHDOOR_MCP_ALLOWED_ORIGINS`). This normally affects a browser-based MCP client and not a command-line agent. **`429 Too Many Requests` on `initialize`**: the agent key already holds 32 open sessions, or opened 60 in the last minute. Something is reconnecting in a loop, or many agents share the key. Sessions free up as their agents close them or go quiet for five minutes; the `Retry-After` header says when to try again.
@@ -280,7 +280,7 @@ Hatchdoor only adds to the recovery branch. It never force-pushes, never touches
 
 The page says so when a publish did not go through. If someone added commits to the recovery branch, Hatchdoor leaves it alone and does not overwrite them. Merge the branch as it is, or delete it on the host and publish again. If the remote refused the branch, the page gives the remote's reason. The usual one is a token or branch rule that only allows pushing to the Vault's own branch.
 
-No agent key can publish the branch in this version; see [[MCP tools reference#Vault collection: discovery and management]].
+An agent with a key at **Manage** can publish it too, with `publish_recovery_branch`, on a Vault you own; see [[MCP tools reference#Vault collection: discovery and management]].
 
 #### Without the button
 

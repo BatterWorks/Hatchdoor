@@ -5,6 +5,16 @@
 import type { GrantLevel, VaultId } from "../../types";
 import { changePeople, timeLeft } from "../people";
 import { NOT_REACHED, onDay, type Refusal } from "../signing-in";
+import { LEVELS } from "../vault-access";
+
+/** The most a key lets its agent do, each including the one before it. */
+export type KeyLevel = GrantLevel | "manage" | "admin";
+
+export const KEY_LEVELS: Record<KeyLevel, string> = {
+  ...LEVELS,
+  manage: "Manage",
+  admin: "Admin",
+};
 
 /** Which Vaults a key reaches, of those its person does. */
 export type KeyVaults = "every" | { picked: VaultId[] };
@@ -13,7 +23,7 @@ export type AgentKey = {
   id: string;
   person_id: string;
   name: string;
-  level: GrantLevel;
+  level: KeyLevel;
   /** Without a picked one that its person does not reach now. */
   vaults: KeyVaults;
   made_at: string;
@@ -35,7 +45,7 @@ export type KeyOwner = { id: string; name: string; you: boolean };
 
 export type KeyDraft = {
   name: string;
-  level: GrantLevel;
+  level: KeyLevel;
   vaults: KeyVaults;
   ends_at: string | null;
 };
@@ -74,7 +84,12 @@ export const endsIn = ({ ends_at, ended }: AgentKey): string | null =>
     ? timeLeft(ends_at)
     : null;
 
-const RANK: Record<GrantLevel, number> = { read: 1, read_write: 2 };
+const RANK: Record<KeyLevel, number> = {
+  read: 1,
+  read_write: 2,
+  manage: 3,
+  admin: 4,
+};
 
 /** Whether `to` is more than `from`, which asks for the proof. */
 export const givesMore = (

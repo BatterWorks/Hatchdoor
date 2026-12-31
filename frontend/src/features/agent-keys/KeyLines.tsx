@@ -4,11 +4,11 @@ import { Link } from "react-router-dom";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { OpenLine, SettingsLine } from "../settings";
 import { lastUsed, onDay, say } from "../signing-in";
-import { LEVELS } from "../vault-access";
 import {
   cancelKey,
   endsIn,
   isHeld,
+  KEY_LEVELS,
   madeOn,
   type AgentKey,
   type AgentSwitches,
@@ -144,7 +144,7 @@ export function OwnKeys({
           summary={
             key.ended
               ? `Ended on ${onDay(key.ends_at ?? "")}`
-              : `${LEVELS[key.level]} · ${usedWhen(key)}`
+              : `${KEY_LEVELS[key.level]} · ${usedWhen(key)}`
           }
           mark={
             soon ? (
@@ -189,7 +189,7 @@ export function OwnKeys({
                 <small>{madeOn(key)}</small>
               </th>
               <td>
-                {LEVELS[key.level]}
+                {KEY_LEVELS[key.level]}
                 {isHeld(key, switches) ? (
                   <>
                     <br />
@@ -261,7 +261,15 @@ export function KeyLine({
   const soon = endsIn(key);
   return (
     <SettingsLine
-      title={key.name}
+      title={
+        key.level === "admin" ? (
+          <>
+            {key.name} <span className="settings-tag">admin key</span>
+          </>
+        ) : (
+          key.name
+        )
+      }
       control={
         <span className="key-actions">
           {onChange ? (
@@ -290,7 +298,7 @@ export function KeyLine({
           <Held />{" "}
         </>
       ) : null}
-      {LEVELS[key.level]} ·{" "}
+      {KEY_LEVELS[key.level]} ·{" "}
       {key.vaults === "every"
         ? `Every Vault ${who} can reach`
         : names

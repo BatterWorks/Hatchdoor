@@ -162,9 +162,12 @@ pub(super) fn management_error_response(error: VaultOperationError) -> Response 
         | "people_folder_not_writable"
         | "vault_is_part_of_a_repository"
         | "vault_disabled"
+        | "agent_key_ended"
         | "capability_unavailable" => StatusCode::CONFLICT,
         // Retry-after-operator-action, or retry-after-the-runtime-settles.
-        "vault_registry_recovery_required" | "vault_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
+        "vault_registry_recovery_required" | "vault_unavailable" | "people_files_damaged" => {
+            StatusCode::SERVICE_UNAVAILABLE
+        }
         // Only the MCP tools ask the core for this rule (ADR-54), so no
         // route returns it; it is declared because every core code is.
         "vault_path_outside_mount" => StatusCode::FORBIDDEN,
@@ -368,9 +371,12 @@ pub async fn publish_recovery_branch_handler(
     Extension(access): Extension<VaultAccess>,
     Path(raw_id): Path<String>,
 ) -> Response {
-    match parse_vault_id(&raw_id).and_then(|vault_id| {
-        VaultCollectionManagement::new(&state, access).publish_recovery(vault_id)
-    }) {
+    let vault_id = match parse_vault_id(&raw_id) {
+        Ok(vault_id) => vault_id,
+        Err(error) => return management_error_response(error),
+    };
+    let core = VaultCollectionManagement::new(&state, access);
+    match core.publish_recovery(vault_id).await {
         Ok(response) => schedule_response(response),
         Err(error) => management_error_response(error),
     }
@@ -622,6 +628,8 @@ mod tests {
             ("vault_access_too_low", StatusCode::FORBIDDEN),
             ("not_an_admin", StatusCode::FORBIDDEN),
             ("vault_folder_needs_admin", StatusCode::FORBIDDEN),
+            ("agent_key_ended", StatusCode::CONFLICT),
+            ("people_files_damaged", StatusCode::SERVICE_UNAVAILABLE),
             ("vault_folder_is_a_home", StatusCode::BAD_REQUEST),
             ("vault_name_is_no_folder_name", StatusCode::BAD_REQUEST),
             ("vault_folder_taken", StatusCode::CONFLICT),

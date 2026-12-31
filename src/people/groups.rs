@@ -26,7 +26,7 @@ pub struct GroupOnFile {
 }
 
 /// A group as everyone here sees it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct ListedGroup {
     pub id: String,
     pub name: String,
@@ -44,12 +44,12 @@ impl PeopleAccess {
     /// Add a group with these people in it, or with nobody yet.
     pub async fn add_group(
         &self,
-        actor: &Actor,
+        by: impl Into<Doer>,
         name: String,
         people: Vec<String>,
         caller: Caller,
     ) -> Result<AddedGroup, Refused> {
-        self.as_admin(actor, &caller, move |records, act| {
+        self.as_admin(by.into(), &caller, move |records, act| {
             let name = records.free_group_name(&name, None)?;
             let id = new_id()?;
             records.groups.push(GroupOnFile {
@@ -70,12 +70,12 @@ impl PeopleAccess {
     /// Call a group something else. Its people and its Vaults stay.
     pub async fn rename_group(
         &self,
-        actor: &Actor,
+        by: impl Into<Doer>,
         id: String,
         name: String,
         caller: Caller,
     ) -> Result<(), Refused> {
-        self.as_admin(actor, &caller, move |records, act| {
+        self.as_admin(by.into(), &caller, move |records, act| {
             records.group(&id)?;
             let new_name = records.free_group_name(&name, Some(&id))?;
             let group = records.group_mut(&id)?;
@@ -95,19 +95,19 @@ impl PeopleAccess {
     /// the names of those it opened.
     pub async fn remove_group(
         &self,
-        actor: &Actor,
+        by: impl Into<Doer>,
         id: String,
         vaults: Vec<NamedVault>,
         caller: Caller,
     ) -> Result<(), Refused> {
-        self.as_admin(actor, &caller, move |records, act| {
+        self.as_admin(by.into(), &caller, move |records, act| {
             let group = records.group(&id)?.clone();
             let ended = records.end_grants_of(&Holder::Group(id));
             records.groups.retain(|other| other.id != group.id);
             let removed = act.group_entry(Action::GroupRemoved, &group, None);
             let ended = ended.into_iter().map(|(vault_id, level)| Entry {
                 vault: Some((&named_in(&vaults, vault_id)).into()),
-                earlier_level: Some(level),
+                earlier_level: Some(level.into()),
                 ..act.group_entry(Action::VaultSharingStopped, &group, None)
             });
             Ok(((), std::iter::once(removed).chain(ended).collect()))
@@ -119,12 +119,12 @@ impl PeopleAccess {
     /// who is in it already stays.
     pub async fn put_in_group(
         &self,
-        actor: &Actor,
+        by: impl Into<Doer>,
         id: String,
         person_id: String,
         caller: Caller,
     ) -> Result<(), Refused> {
-        self.as_admin(actor, &caller, move |records, act| {
+        self.as_admin(by.into(), &caller, move |records, act| {
             let entry = records.put_in_group(&id, &person_id, act)?;
             Ok(((), entry.into_iter().collect()))
         })
@@ -134,12 +134,12 @@ impl PeopleAccess {
     /// Take someone out of a group. What only it gave them ends here and now.
     pub async fn take_out_of_group(
         &self,
-        actor: &Actor,
+        by: impl Into<Doer>,
         id: String,
         person_id: String,
         caller: Caller,
     ) -> Result<(), Refused> {
-        self.as_admin(actor, &caller, move |records, act| {
+        self.as_admin(by.into(), &caller, move |records, act| {
             let person = records.person(&person_id).ok_or(Refused::NoSuchPerson)?;
             let person = person_ref(person);
             let group = records.group_mut(&id)?;

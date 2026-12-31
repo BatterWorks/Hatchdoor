@@ -103,7 +103,7 @@ impl Live<'_> {
 }
 
 /// An unused link, as an admin sees it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct ListedReset {
     pub ends_at: String,
     pub made_on_server: bool,
@@ -130,16 +130,18 @@ impl PeopleAccess {
     /// `proof` is as in [`Self::prove`].
     pub async fn make_reset_link(
         &self,
-        actor: &Actor,
+        by: impl Into<Doer>,
         id: String,
         proof: Option<String>,
         caller: Caller,
     ) -> Result<OneTimeLink, Refused> {
-        self.require_admin_over(actor, &id)?;
-        self.prove(actor, proof).await?;
+        let by = by.into();
+        self.require_admin_over(&by, &id)?;
+        self.prove_by(&by, proof).await?;
         let state_dir = self.inner.state_dir.clone();
-        self.as_admin(actor, &caller, move |records, act| {
-            records.proved(act.actor, act.now)?;
+        self.as_admin(by, &caller, move |records, act| {
+            records.proved_by(act.by, act.now)?;
+            records.spares_admins(act.by, &id)?;
             let person = records.person_mut(&id).ok_or(Refused::NoSuchPerson)?;
             if !person.has_joined() {
                 return Err(Refused::NotJoined);
@@ -149,7 +151,7 @@ impl PeopleAccess {
             person.reset_link = Some(AdminLink {
                 fingerprint: link.fingerprint(),
                 ends_at: link.ends_at.clone(),
-                made_by: act.actor.person().id.clone(),
+                made_by: act.by.person().id.clone(),
                 proof: None,
             });
             let entry = act.entry(Action::ResetLinkMade, person);
@@ -162,12 +164,13 @@ impl PeopleAccess {
     /// opens nothing, so nobody has to prove anything.
     pub async fn cancel_reset_link(
         &self,
-        actor: &Actor,
+        by: impl Into<Doer>,
         id: String,
         caller: Caller,
     ) -> Result<(), Refused> {
         let state_dir = self.inner.state_dir.clone();
-        self.as_admin(actor, &caller, move |records, act| {
+        self.as_admin(by.into(), &caller, move |records, act| {
+            records.spares_admins(act.by, &id)?;
             let from_server = made_on_server(state_dir.as_deref());
             let person = records.person_mut(&id).ok_or(Refused::NoSuchPerson)?;
             if person.live_reset(&from_server, act.now).is_none() {
@@ -184,21 +187,23 @@ impl PeopleAccess {
     /// at their next sign-in. `proof` is as in [`Self::prove`].
     pub async fn remove_authenticator(
         &self,
-        actor: &Actor,
+        by: impl Into<Doer>,
         id: String,
         proof: Option<String>,
         caller: Caller,
     ) -> Result<(), Refused> {
-        self.require_admin_over(actor, &id)?;
-        self.prove(actor, proof).await?;
-        self.as_admin(actor, &caller, move |records, act| {
-            records.proved(act.actor, act.now)?;
+        let by = by.into();
+        self.require_admin_over(&by, &id)?;
+        self.prove_by(&by, proof).await?;
+        self.as_admin(by, &caller, move |records, act| {
+            records.proved_by(act.by, act.now)?;
+            records.spares_admins(act.by, &id)?;
             let person = records.person_mut(&id).ok_or(Refused::NoSuchPerson)?;
             if person.authenticator.is_none() {
                 return Ok(((), Vec::new()));
             }
             person.use_authenticator(None);
-            let admin = act.actor.person().sign_in_name.clone();
+            let admin = act.by.person().sign_in_name.clone();
             // On no device of theirs, so each of them says it. Where the admin
             // was is not theirs to know.
             let nowhere = CameFrom::default();
@@ -399,11 +404,11 @@ impl PeopleAccess {
         }
     }
 
-    /// Whether `actor` may help the person with this `id` back in. Nobody opens
+    /// Whether `by` may help the person with this `id` back in. Nobody opens
     /// their own locks this way.
-    fn require_admin_over(&self, actor: &Actor, id: &str) -> Result<(), Refused> {
-        self.require_admin(actor)?;
-        if actor.person().id == id {
+    fn require_admin_over(&self, by: &Doer, id: &str) -> Result<(), Refused> {
+        self.require_admin_for(by, id)?;
+        if by.person().id == id {
             return Err(Refused::NotYourself);
         }
         Ok(())
@@ -427,6 +432,13 @@ impl Person {
         from_server
             .map(Live::FromServer)
             .or_else(|| from_admin().map(Live::FromAdmin))
+    }
+
+    /// The link an admin or an agent made for them stops working. Whether it
+    /// still did.
+    pub(super) fn end_admins_link(&mut self, now: SystemTime) -> bool {
+        let link = self.reset_link.take();
+        link.is_some_and(|link| is_live(&link.ends_at, now))
     }
 
     /// No reset link made for them until now works any more.

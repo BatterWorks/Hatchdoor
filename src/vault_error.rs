@@ -16,7 +16,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::people::Denied;
+use crate::people::{Denied, Refused};
 use crate::vault_read::VaultReadError;
 use crate::vault_registry::VaultId;
 
@@ -58,6 +58,12 @@ impl VaultOperationError {
             }
         };
         Self::new(code, denied.to_string(), Some(vault_id), false)
+    }
+
+    /// Any other no of the people module, in its own words.
+    pub(crate) fn refused(refused: &Refused, vault_id: Option<VaultId>) -> Self {
+        let told = refused.told();
+        Self::new(told.code, told.message, vault_id, false)
     }
 }
 

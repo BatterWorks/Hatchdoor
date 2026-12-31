@@ -4,7 +4,7 @@
 
 import { vi } from "vitest";
 
-import type { AgentKey } from "../features/agent-keys";
+import type { AgentKey, KeyLevel } from "../features/agent-keys";
 import type { VaultSummary } from "../types";
 import type { OwnPage, OwnSignIn } from "../features/signing-in/ownPage";
 
@@ -51,6 +51,8 @@ export const aKey = (over: Partial<AgentKey> = {}): AgentKey => ({
   ...over,
 });
 export const SECRET = "hdk-the-secret-of-this-test";
+
+const LEVELS: KeyLevel[] = ["read", "read_write", "manage", "admin"];
 
 /** What a request asks for, without the proof it gives. */
 const without = (body: Record<string, unknown>) => {
@@ -105,7 +107,7 @@ export function fakeOwnPage(over: Partial<OwnPage> = {}) {
     sign_ins: server.page.sign_ins.filter((signIn) => signIn.this_device),
   });
   const more = (key: AgentKey, body: Record<string, unknown>) =>
-    (body.level === "read_write" && key.level === "read") ||
+    LEVELS.indexOf(body.level as KeyLevel) > LEVELS.indexOf(key.level) ||
     (body.vaults !== undefined && key.vaults !== "every");
   const answer = (
     route: string,

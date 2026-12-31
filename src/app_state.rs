@@ -118,6 +118,13 @@ impl ShutdownSignal {
 }
 
 impl AppState {
+    /// A key's level decides which tools its agent is shown, and a subscription
+    /// ends with its key: each one looks again when it hears this.
+    pub fn tell_agents(&self) {
+        // It fails only when no agent is listening.
+        let _ = self.mcp_tools_changed.send(());
+    }
+
     /// Bind the current live configuration once at an operation boundary.
     pub fn runtime_snapshot(&self) -> Arc<crate::runtime_config::ConfigSnapshot> {
         self.runtime_config.snapshot()

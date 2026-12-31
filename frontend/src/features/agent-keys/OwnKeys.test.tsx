@@ -157,6 +157,88 @@ describe("making a key", () => {
     );
   });
 
+  it("raises one to manage, for the Vaults its person owns", async () => {
+    const server = await serverWith({
+      admin: false,
+      proved_until: "2026-12-30T10:10:00Z",
+    });
+    show("new-key");
+    await screen.findByRole("heading", { name: "Make an agent key" });
+    expect(
+      screen.getAllByRole("radio").map((each) => each.closest("label")),
+    ).toHaveLength(3);
+    type("Name", "Gardener");
+    fireEvent.click(
+      screen.getByRole("radio", {
+        name: "Manage Also share, rename and remove the Vaults you own, change their Git settings, and add new ones.",
+      }),
+    );
+    press("Make the key");
+    await screen.findByRole("heading", { name: "The key for Gardener" });
+    expect(server.sent[0][1]).toEqual({
+      name: "Gardener",
+      level: "manage",
+      vaults: "every",
+      ends_at: null,
+    });
+  });
+
+  it("makes an admin's an admin key, with every Vault and an end within a year", async () => {
+    const server = await serverWith({ proved_until: "2026-12-30T10:10:00Z" });
+    show("new-key");
+    await screen.findByRole("heading", { name: "Make an agent key" });
+    type("Name", "House keeper");
+    // What was picked for a lower level does not go along.
+    press("Only the ones I pick");
+    press("Garden");
+    fireEvent.click(
+      screen.getByRole("radio", { name: /^Admin .*Needs an end date\.$/ }),
+    );
+    expect(
+      screen.getByText(
+        "An admin key always reaches every Vault you can reach.",
+      ),
+    ).toBeVisible();
+    expect(screen.queryByRole("group", { name: "Which Vaults" })).toBeNull();
+    expect(
+      screen.getByText("An admin key lasts a year at most."),
+    ).toBeVisible();
+    const end = screen.getByLabelText("End date");
+    expect(end).toHaveValue("90");
+    expect(
+      [...end.querySelectorAll("option")].map((each) => each.value),
+    ).toEqual(["30", "90", "365"]);
+    press("Make the key");
+    await screen.findByRole("heading", { name: "The key for House keeper" });
+    expect(server.sent[0][1]).toEqual({
+      name: "House keeper",
+      level: "admin",
+      vaults: "every",
+      ends_at: "2027-03-30T10:00:00.000Z",
+    });
+  });
+
+  it("goes back to no end date when it is not to be an admin key after all", async () => {
+    const server = await serverWith({ admin: true });
+    show("new-key");
+    await screen.findByRole("heading", { name: "Make an agent key" });
+    type("Name", "Gardener");
+    type(CODE, RIGHT_CODE);
+    fireEvent.click(screen.getByRole("radio", { name: /^Admin/ }));
+    expect(screen.getByLabelText("End date")).toHaveValue("90");
+    fireEvent.click(screen.getByRole("radio", { name: /^Manage/ }));
+    expect(screen.getByLabelText("End date")).toHaveValue("");
+    press("Make the key");
+    await screen.findByRole("heading", { name: "The key for Gardener" });
+    expect(server.sent[0][1]).toEqual({
+      name: "Gardener",
+      level: "manage",
+      vaults: "every",
+      ends_at: null,
+      proof: RIGHT_CODE,
+    });
+  });
+
   it("keeps what was filled in when the code is wrong", async () => {
     await serverWith();
     show("new-key");
@@ -346,6 +428,30 @@ describe("changing a key", () => {
     await waitFor(() =>
       expect(server.sent).toEqual([
         ["PATCH agent-keys/key-1", { level: "read_write", proof: RIGHT_CODE }],
+      ]),
+    );
+  });
+
+  it("wants an end date before it becomes an admin key", async () => {
+    const server = await open();
+    fireEvent.click(screen.getByRole("radio", { name: /^Admin/ }));
+    expect(screen.getByLabelText("End date")).toHaveValue("keep");
+    press("Save");
+    expect(screen.getByText("An admin key needs an end date.")).toBeVisible();
+    expect(server.sent).toEqual([]);
+    type("End date", "30");
+    type(CODE, RIGHT_CODE);
+    press("Save");
+    await waitFor(() =>
+      expect(server.sent).toEqual([
+        [
+          "PATCH agent-keys/key-1",
+          {
+            level: "admin",
+            ends_at: "2027-01-29T10:00:00.000Z",
+            proof: RIGHT_CODE,
+          },
+        ],
       ]),
     );
   });

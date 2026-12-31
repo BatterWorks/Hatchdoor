@@ -4,6 +4,7 @@ export {
   makeKey,
   type AgentKey,
   type AgentSwitches,
+  type KeyLevel,
   type KeyOwner,
   type MadeKey,
   type NoticedKey,

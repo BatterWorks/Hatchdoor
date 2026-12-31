@@ -10,19 +10,27 @@ Every tool Hatchdoor's MCP endpoint (`/mcp`) offers. To make the first read-only
 
 Every call carries an agent key, which one person made ([[Connect your agent]]). What it can do is the lower of these:
 
-- **The key's level.** `read` runs the read tools. `read and write` also runs the write tools and `sync_vault`, `retry_vault` and `refresh_vault`.
-- **What its person can do** on that Vault, right now. A key at `read and write` only reads a Vault that is shared with its person to read.
+- **The key's level.** Each level includes the ones before it: `read`, `read and write`, `manage` and `admin`. The table below says what each adds.
+- **What its person can do** on that Vault, right now. A key at `read and write` only reads a Vault that is shared with its person to read, and a key at `manage` manages only the Vaults its person owns.
 - **The key's Vaults**, when its person picked some.
 
-| | `read` | `read and write` | No key in this version |
-| --- | --- | --- | --- |
-| Read, search, download attachments, the manual, `list_vaults`, `get_model_setup_status` | Yes | Yes | |
-| Create, change, move and delete notes and attachments, `create_upload_link` | | Yes | |
-| `sync_vault`, `retry_vault`, `refresh_vault` | | Yes | |
-| `create_vault`, `edit_vault`, `enable_vault`, `disable_vault`, `disconnect_vault`, `publish_recovery_branch` | | | They need `manage` |
-| `accept_gemma_terms`, `decline_gemma_terms` | | | They need `admin` |
+| | `read` | `read and write` | `manage` | `admin` |
+| --- | --- | --- | --- | --- |
+| Read, search, download attachments, the manual, `list_vaults`, `get_model_setup_status` | Yes | Yes | Yes | Yes |
+| Create, change, move and delete notes and attachments, `create_upload_link` | | Yes | Yes | Yes |
+| `sync_vault`, `retry_vault`, `refresh_vault` | | Yes | Yes | Yes |
+| `edit_vault`, `enable_vault`, `disable_vault`, `disconnect_vault`, `publish_recovery_branch`, `share_vault`, `stop_sharing_vault` | | | On Vaults its person owns | On any Vault |
+| `create_vault` with a new empty Vault or a Git address | | | Yes | Yes |
+| `create_vault` or `edit_vault` with a folder that is on the server | | | | Inside the Vault mount |
+| `list_people` | | | Names, groups and IDs | Also how people sign in, and their keys |
+| [People, groups, other people's keys, removed Vaults, settings](#people-groups-keys-and-settings) and `give_vault` | | | | Yes |
+| `accept_gemma_terms`, `decline_gemma_terms` | | | | Yes |
 
-**Refusals.** A Vault the key does not reach answers `vault_not_found`, the same as an ID that does not exist, and is left out of every list and collection read. A Vault it reaches without the level answers `vault_access_too_low`, with a message that names the level the key has and the one it takes: "This agent key has read, and that needs read and write." Neither is retryable. Hatchdoor works the reach out again at every call, so both can change between two calls. A request without a key, or with one that was cancelled or has ended, answers HTTP `401` with JSON-RPC error `-32001`.
+An **admin key** is one an admin made for an agent of their own, in the web app. It always has an end date, a year away at most, and it stops for good the moment its person is no longer an admin. It reaches every Vault that admin can open. A Vault the admin cannot open it manages without reading its notes, until it shares that Vault with its own admin. That share then shows in the Vault's access list like any other.
+
+**What no key does.** Some things take a person in the web app, whatever the key: making somebody an admin or taking that away, removing an admin, changing how an admin signs in, making or changing a key of an admin or any admin key, deleting the files of a removed Vault or taking one off that list, listing the folders of the server, and the settings that protect the server. For most of these there is no tool at all. An admin key that tries the rest through a tool that does the same for other people gets `not_for_an_agent_key`.
+
+**Refusals.** A Vault the key does not reach answers `vault_not_found`, the same as an ID that does not exist, and is left out of every list and collection read. A Vault it reaches without the level answers `vault_access_too_low`, with a message that names the level the key has and the one it takes: "This agent key has read, and that needs read and write." When the key is high enough and its person is not, the message names both: "This agent key has manage, and its person has only read and write on this Vault." Neither is retryable. Hatchdoor works the reach out again at every call, so both can change between two calls. A request without a key, or with one that was cancelled or has ended, answers HTTP `401` with JSON-RPC error `-32001`.
 
 Two switches count for every key at once:
 
@@ -32,13 +40,13 @@ Two switches count for every key at once:
 Last comes the Vault's own `capabilities.mutate`, which follows from its source type and state. A `pull_only` Git Vault, or a Vault whose folder is unavailable or read-only, refuses writes from everyone. Read a Vault's capabilities from `list_vaults` before writing to it: they already say what this key can do there.
 
 > [!note]
-> Hatchdoor lists every tool the key's level allows, even before model setup finishes and with no Vaults, so a client that caches the tool list when it connects never needs to reconnect because setup finished or a Vault was added. An upgrade is the exception: a session that stayed open across one can keep the older version's tools, as [Compact and full search hits](#compact-and-full-search-hits) describes. A key whose level changes gets the other list the next time its client asks. Before setup finishes, only these run: `get_model_setup_status`, the manual tools `read_docs` and `search_docs`, and the Vault collection tools such as `list_vaults`. Every other tool returns "Hatchdoor is still being set up." until a model is selected, and "Hatchdoor's search model is downloading or loading." while the chosen model downloads and loads. The second answer also comes for a few seconds after every restart, while Hatchdoor checks and loads the model it already uses: retry the call in a moment. When setup fails on an instance whose model is already chosen, every other tool returns "Hatchdoor's search model setup failed." instead, and setup is retried from **Retry setup** in the web app, which keeps that model. Accepting or declining the terms would replace the choice and switch models. `refresh_vault` is the one Vault collection tool that also waits: the index turn it asks for cannot run without a search model.
+> Hatchdoor lists every tool the key's level allows, even before model setup finishes and with no Vaults, so a client that caches the tool list when it connects never needs to reconnect because setup finished or a Vault was added. An upgrade is the exception: a session that stayed open across one can keep the older version's tools, as [Compact and full search hits](#compact-and-full-search-hits) describes. A key whose level changes gets the other list the next time its client asks. Before setup finishes, only these run: `get_model_setup_status`, `accept_gemma_terms` and `decline_gemma_terms`, the manual tools `read_docs` and `search_docs`, the Vault collection tools such as `list_vaults`, and the tools under [People, groups, keys and settings](#people-groups-keys-and-settings). Every other tool returns "Hatchdoor is still being set up." until a model is selected, and "Hatchdoor's search model is downloading or loading." while the chosen model downloads and loads. The second answer also comes for a few seconds after every restart, while Hatchdoor checks and loads the model it already uses: retry the call in a moment. When setup fails on an instance whose model is already chosen, every other tool returns "Hatchdoor's search model setup failed." instead, and setup is retried from **Retry setup** in the web app, which keeps that model. Accepting or declining the terms would replace the choice and switch models. `refresh_vault` is the one Vault collection tool that also waits: the index turn it asks for cannot run without a search model.
 
 There is no selected, sole or default Vault. Every tool below that touches content takes a `vault_id`, and every tool that reads across Vaults takes a `scope`, which is one Vault ID or the literal `all`.
 
 ## Model setup
 
-`get_model_setup_status` works for every key. The other two choose the model for the whole instance, which is an admin's to do: no agent key can call them in this version, and a person chooses in the web app. With the manual tools below and the Vault collection tools, they are the only tools that run before first-run setup finishes.
+`get_model_setup_status` works for every key. The other two choose the model for the whole instance, so they need an admin key. Like the manual tools, the Vault collection tools and the ones under [People, groups, keys and settings](#people-groups-keys-and-settings), they run before first-run setup finishes.
 
 | Tool | Purpose |
 | --- | --- |
@@ -66,10 +74,10 @@ The manual is never part of your Vaults. It does not show up in `search_notes`, 
 
 ## Vault collection: discovery and management
 
-`list_vaults` always works and lists the Vaults the key reaches. `sync_vault`, `retry_vault` and `refresh_vault` need read and write. The other six need `manage`, a level no agent key can have in this version, so they are left out of the tool list and refuse with `vault_access_too_low`; the sections below say what they do. With `HATCHDOOR_MCP_WRITE_ENABLED` off, all nine return the same "MCP write tools are disabled" error as the content write tools.
+`list_vaults` always works and lists the Vaults the key reaches. `sync_vault`, `retry_vault` and `refresh_vault` need read and write. The other six need `manage`: a key at `manage` uses them on the Vaults its person owns, and an admin key on any Vault. They are left out of the tool list of a lower key, and refuse it with `vault_access_too_low`. With `HATCHDOOR_MCP_WRITE_ENABLED` off, all nine return the same "MCP write tools are disabled" error as the content write tools.
 
 > [!note]
-> A key that does not manage a Vault, which is every key in this version, sees less of it in `list_vaults`: no `source`, `exclude_patterns`, `commit_identity`, `archive_folder` or `recovery_branch`, and none of the four status errors with their `docs`. The state words (`activation`, `search`, `git`) and `capabilities` are there, so an agent can tell that something is wrong, and the Vault's owner reads why in Settings.
+> A key that does not manage a Vault sees less of it in `list_vaults`: no `source`, `exclude_patterns`, `commit_identity`, `archive_folder` or `recovery_branch`, and none of the four status errors with their `docs`. The state words (`activation`, `search`, `git`) and `capabilities` are there, so an agent can tell that something is wrong, and the Vault's owner reads why in Settings. A key at `manage` sees all of that on the Vaults its person owns, except the path of the folder, which only an admin key gets.
 
 A listed Vault with a remote to poll also carries two RFC 3339 UTC timestamps describing its Git schedule: `last_checked_at`, when Hatchdoor last tried to check the remote, and `next_attempt_at`, when the next scheduled check is due. `last_checked_at` is set whether that check succeeded or failed, so read it next to the Vault's Git status. It is absent until the first check completes, and both are absent for a Vault with no remote and in demo mode. **Git schedule fields on a listed Vault** in [[HTTP API reference]] describes them in full. `list_vaults` returns the same Vault shape as that route, with one addition: a status error the manual explains also carries `docs`.
 
@@ -81,12 +89,12 @@ Each listed Vault also carries its link style: `link_style` (`wikilink` or `mark
 
 | Tool | Gating | Purpose |
 | --- | --- | --- |
-| `list_vaults` | Always | Every Vault's ID, name, status, redacted source, capabilities, Git schedule, and link style, plus the registry's `registry_revision`. Call this first, because every write below needs a fresh `expected_registry_revision`. |
-| `create_vault` | `manage` | Create a Vault: on a folder that is there, from a Git address, or as a new empty one. The registry assigns the Vault ID, which you read back from `list_vaults`. The key's person owns the new Vault and can share it: [[How to share a Vault]]. |
+| `list_vaults` | Always | Every Vault's ID, name, status, redacted source, capabilities, Git schedule, and link style, plus the registry's `registry_revision`. An admin key also gets the Vaults its admin cannot open, under `unreadable_vaults`. Call this first, because every write below needs a fresh `expected_registry_revision`. |
+| `create_vault` | `manage`, and `admin` for a folder that is there | Create a Vault: as a new empty one, from a Git address, or on a folder that is there. The registry assigns the Vault ID, which you read back from `list_vaults`. The key's person owns the new Vault, and it joins the Vaults picked for the key. |
 | `edit_vault` | `manage` | Replace one whole Vault definition. Send back every field you want to keep. |
 | `enable_vault` | `manage` | Enable a disabled Vault definition. |
 | `disable_vault` | `manage` | Disable a Vault without deleting its files. |
-| `disconnect_vault` | `manage` | Remove a Vault for everyone, without deleting local files, checkouts or Git history. An admin can bring it back or delete its files, in the web app only: [[How to manage multiple Vaults#Bring a removed Vault back, or delete its files]]. |
+| `disconnect_vault` | `manage` | Remove a Vault for everyone, without deleting local files, checkouts or Git history. An admin can bring it back, with `bring_back_vault` too, and delete its files in the web app only: [[How to manage multiple Vaults#Bring a removed Vault back, or delete its files]]. |
 | `sync_vault` | Read and write | Request one Vault's Git work now: a remote sync if it has a remote, a local commit if it only keeps history. |
 | `retry_vault` | Read and write | Retry that same operation for one eligible Vault, or look at a plain folder Vault's folder again. |
 | `publish_recovery_branch` | `manage` | Publish a Two-way Vault's side of a sync conflict to its recovery branch, so the conflict can be resolved on the Git host. |
@@ -99,19 +107,21 @@ Each listed Vault also carries its link style: `link_style` (`wikilink` or `mark
 | `expected_registry_revision` | Yes | Most recent `registry_revision` from `list_vaults`. A stale value is refused, so two writers never overwrite each other. |
 | `name` | Yes | |
 | `enabled` | No | Default `true`. |
-| `source` | Yes | See [[#Vault source shapes]]. A `local` `path` or an `existing_git` `repository_path` must be inside the Vault mount, as below. |
+| `source` | Yes | See [[#Vault source shapes]]. A `local` `path` or an `existing_git` `repository_path` takes an admin key and must be inside the Vault mount, as below. |
 | `exclude_patterns` | No | Glob patterns, in gitignore syntax, this Vault's index ignores, on top of the built-in ones (`.git/`, `.obsidian/`, `.trash/`, `.hatchdoor-trash/`, `.DS_Store`, `*.tmp`, `*.sync-conflict-*`). A `!` pattern brings a built-in one back. Default `[]`. |
 | `https_credentials` | No | `{ "username"?: string, "token": string }`. Write-only: no read returns it, and `list_vaults` reports only whether one is configured. |
 | `archive_folder` | No | This Vault's archive folder, where `archive_note` moves notes. Absent, the instance-wide folder applies. |
 | `commit_identity` | No | `{ "name": string, "email": string }`. The name and address this Vault's commits are signed with. Absent, the instance-wide ones apply. |
 
-A folder on this machine must sit inside the Vault mount, the folder `VAULT_PATH` names, or be that folder. Hatchdoor resolves symlinks and `..` in both first, so a symlink inside the mount that points elsewhere is outside. Anything else is refused with `vault_path_outside_mount`, which is not retryable. The message names the mount and says the maintainer can add the folder from **Settings** in the web app, where this limit does not apply. A `managed_git` or `new_folder` source is not affected: Hatchdoor chooses the folder itself, in the home folder of the key's person, who owns the Vault. The folder is named after the Vault, so a `name` that cannot be a folder name is refused with `vault_name_is_no_folder_name`, and one that is taken there with `vault_folder_taken`. An instance without a people folder refuses `new_folder` with `no_people_folder`, whose message has the line the operator has to add, and clones a `managed_git` source into its own state folder.
+A folder that is on this machine already takes an admin key: a key at `manage`, an admin's included, is refused with `vault_folder_needs_admin`, and the message names both levels. The folder must sit inside the Vault mount, the folder `VAULT_PATH` names, or be that folder. Hatchdoor resolves symlinks and `..` in both first, so a symlink inside the mount that points elsewhere is outside. Anything else is refused with `vault_path_outside_mount`, which is not retryable. The message names the mount and says that an admin can add the folder from **Settings** in the web app, where this limit does not apply. A `managed_git` or `new_folder` source is not affected: Hatchdoor chooses the folder itself, in the home folder of the key's person, who owns the Vault. The folder is named after the Vault, so a `name` that cannot be a folder name is refused with `vault_name_is_no_folder_name`, and one that is taken there with `vault_folder_taken`. An instance without a people folder refuses `new_folder` with `no_people_folder`, whose message has the line the operator has to add. A `managed_git` source from an admin key it clones into its own state folder, and from any other key it refuses that one with `no_people_folder` too.
 
 ### `edit_vault`
 
 Same fields as `create_vault`, plus `vault_id` (the Vault to edit) in place of `enabled`. Its `source` cannot be `new_folder`. The call replaces the **whole definition**. Read the Vault from `list_vaults`, change what you mean to change, and send the rest back unchanged. Leaving out `exclude_patterns`, `archive_folder` or `commit_identity` clears the stored value.
 
-The mount rule of `create_vault` applies only when the edit moves the Vault to another folder. A Vault the maintainer added outside the mount keeps working: send its `path` or `repository_path` back as `list_vaults` shows it, and every other field can change. Moving any Vault to a folder outside the mount is refused with `vault_path_outside_mount`, before the registry is touched. So is changing an outside Vault's `type` between `local` and `existing_git`, even on the same folder.
+The folder is the exception. `list_vaults` shows a `path` or `repository_path` only to an admin key, and an edit without one keeps the folder the Vault is on. A key at `manage` that sends one, even the right one, is refused with `vault_folder_needs_admin`.
+
+The mount rule of `create_vault` applies only when the edit moves the Vault to another folder. A Vault an admin added outside the mount keeps working: with an admin key, send its `path` or `repository_path` back as `list_vaults` shows it, and every other field can change. Moving any Vault to a folder outside the mount is refused with `vault_path_outside_mount`, before the registry is touched. So is changing an outside Vault's `type` between `local` and `existing_git`, even on the same folder.
 
 `https_credentials` is the one exception. It takes one of three actions in place of a value, so an edit never has to resend a stored secret to keep it:
 
@@ -164,6 +174,39 @@ A Vault that cannot be browsed right now is refused with `capability_unavailable
 > [!note]
 > `refresh_vault` rebuilds the read model from the Markdown that is on disk. It does not repair a Vault whose index turn keeps failing: a turn that fails for a fixed reason fails the same way again.
 
+## People, groups, keys and settings
+
+These do an owner's and an admin's work besides the Vault controls above. Each does what the same button does in the web app, and gets a line in the [[The security model#What is on disk|activity record]] with the person and the key. An agent types no code from a phone: its key is its proof. None of them runs inside `batch`, and with **Let assistants change notes** off they refuse like the write tools.
+
+Take every ID from `list_people`, `list_vaults` or `list_removed_vaults`. A change without anything to report answers `{"ok": true}`.
+
+| Tool | Needs | Purpose |
+| --- | --- | --- |
+| `list_people` | `manage` | The people and the groups, with their IDs. An admin key also gets how each person signs in and their agent keys, never a secret. |
+| `share_vault` | `manage` | Let a person (`person_id`) or a group (`group_id`) into a Vault with `level` `read` or `read_write`, or change what they can do there. |
+| `stop_sharing_vault` | `manage` | Take a person or a group out of a Vault. The owner cannot be taken out. |
+| `give_vault` | `admin` | Make another person the owner of a Vault, which moves its folder into their home folder: [[How to manage multiple Vaults#Give a Vault to somebody else]]. |
+| `list_removed_vaults` | `admin` | The Vaults that were removed and can still come back. |
+| `bring_back_vault` | `admin` | Put a removed Vault back on the list, with the owner it had. |
+| `add_person` | `admin` | Add a person under a `sign_in_name`, in the groups of `group_ids` if any. Returns their invite link. |
+| `rename_person` | `admin` | Change the name a person signs in with. |
+| `remove_person` | `admin` | Remove a person for good: [[How to add people and choose admins#Remove someone]]. |
+| `make_invite_link` | `admin` | A new invite link for somebody who has not joined. The one before stops working. |
+| `make_reset_link` | `admin` | A link with which somebody chooses a new password. |
+| `cancel_reset_link` | `admin` | Stop a reset link that was not used. |
+| `remove_authenticator` | `admin` | Take somebody's authenticator code away, for a lost phone. |
+| `add_group`, `rename_group`, `remove_group` | `admin` | Keep the groups. |
+| `add_person_to_group`, `remove_person_from_group` | `admin` | Put a person in a group, or take them out. |
+| `make_agent_key` | `admin` | Make a key at `read`, `read_write` or `manage` for somebody who is not an admin. Returns the key this one time. |
+| `change_agent_key` | `admin` | Change the name, level, Vaults or end date of such a key. What you leave out stays. |
+| `cancel_agent_key` | `admin` | Cancel such a key. |
+| `get_settings` | `admin` | The settings an admin key can change, with their values and where each comes from. |
+| `change_settings` | `admin` | Change some of them, as in `{"settings": {"HATCHDOOR_NOTE_WIDTH": "wide"}}`. One that indexes every Vault again also needs `confirm_reindex: true`. |
+
+An invite link, a reset link and a new key each let their holder in as that person. Pass one to that person only, and never write it into a note. The links start with **Public address** from **Agent access (MCP)**, or else with the address your agent reaches Hatchdoor at.
+
+`change_settings` takes `HATCHDOOR_ARCHIVE_PREFIX`, `HATCHDOOR_EMBED_LAYERS`, `HATCHDOOR_SIDEBAR_CHANGED_ON_DISK`, `HATCHDOOR_SIDEBAR_RECENTLY_VIEWED`, `HATCHDOOR_NOTE_WIDTH`, `HATCHDOOR_MCP_RATE_LIMITS_ENABLED`, `HATCHDOOR_MAX_ATTACHMENT_BYTES`, `HATCHDOOR_MCP_MAX_BASE64_BYTES`, `HATCHDOOR_UPDATE_CHECK_ENABLED`, `HATCHDOOR_GIT_AUTHOR_NAME` and `HATCHDOOR_GIT_AUTHOR_EMAIL`. Any other, such as the two agent switches, the public address and the usage report, is refused with `not_for_an_agent_key`, and then nothing in that call is saved.
+
 ## Vault source shapes
 
 `source` on `create_vault` and `edit_vault` has one of the shapes below, picked by `type`. Each shape refuses fields it does not know (`additionalProperties: false`), so a guessed field name is an error and is never ignored.
@@ -196,7 +239,7 @@ A Vault that cannot be browsed right now is refused with `capability_unavailable
 
 `mode` is one of `local_history` (commits locally, never contacts a remote), `pull_only` (also fetches), or `two_way` (also pushes). `repository_url` is required for `pull_only` and `two_way`, and may be `null` only for `local_history`.
 
-**`managed_git`** is a remote repository that Hatchdoor clones. The clone goes into the owner's home folder, and `list_vaults` then shows the Vault as `existing_git` with `downloaded: true`. To edit it, send that shape back. On an instance without a people folder the clone goes into the state folder and the Vault stays `managed_git`, which has no `local_history` mode, because it exists to track a remote.
+**`managed_git`** is a remote repository that Hatchdoor clones. The clone goes into the owner's home folder, and `list_vaults` then shows the Vault as `existing_git` with `downloaded: true`. To edit it, send that shape back. On an instance without a people folder the clone an admin key asks for goes into the state folder and the Vault stays `managed_git`, which has no `local_history` mode, because it exists to track a remote.
 
 ```json
 {

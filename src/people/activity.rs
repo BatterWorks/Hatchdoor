@@ -9,8 +9,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use super::actor::PersonRef;
-use super::agent_keys::KeyVaults;
-use super::vault_access::Level;
+use super::agent_keys::{KeyLevel, KeyVaults};
 
 pub const ACTIVITY_FILE: &str = "activity.jsonl";
 
@@ -36,13 +35,16 @@ pub struct Entry {
     /// What the person or group can do with that Vault from then on, or the
     /// most the key can do.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub level: Option<Level>,
+    pub level: Option<KeyLevel>,
     /// What that was before.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub earlier_level: Option<Level>,
-    /// What that person, group or key is called from then on, at a rename.
+    pub earlier_level: Option<KeyLevel>,
+    /// What that person, Vault, group or key is called from then on, at a rename.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub new_name: Option<String>,
+    /// Which settings of the instance got another value, without the value.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<String>,
     pub way_in: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
@@ -99,6 +101,13 @@ pub enum Action {
     /// An admin took the authenticator app of someone else off file.
     AuthenticatorRemoved,
     VaultAdded,
+    VaultRenamed,
+    /// Its source, Git settings, exclusions, archive folder or commit identity.
+    VaultSettingsChanged,
+    VaultTurnedOn,
+    VaultTurnedOff,
+    /// A recovery branch was asked for. The Vault says how that went.
+    RecoveryBranchAsked,
     /// It went for everyone, and its files stayed.
     VaultRemoved,
     VaultBroughtBack,
@@ -124,6 +133,7 @@ pub enum Action {
     KeyCancelled,
     /// It had ended by itself, and went off the list.
     KeyCleared,
+    InstanceSettingsChanged,
 }
 
 /// Who did something: a person, one of their agents, or whoever ran a command
@@ -265,6 +275,11 @@ pub fn log(entry: &Entry) {
         Action::ResetLinkUsed => "chose a new password with a reset link",
         Action::AuthenticatorRemoved => "removed the authenticator app of a person",
         Action::VaultAdded => "added a Vault",
+        Action::VaultRenamed => "renamed a Vault",
+        Action::VaultSettingsChanged => "changed the settings of a Vault",
+        Action::VaultTurnedOn => "turned a Vault on",
+        Action::VaultTurnedOff => "turned a Vault off",
+        Action::RecoveryBranchAsked => "asked for a recovery branch",
         Action::VaultRemoved => "removed a Vault",
         Action::VaultBroughtBack => "brought a removed Vault back",
         Action::VaultFilesDeleted => "deleted the files of a removed Vault",
@@ -278,6 +293,7 @@ pub fn log(entry: &Entry) {
         Action::KeyChanged => "changed an agent key",
         Action::KeyCancelled => "cancelled an agent key",
         Action::KeyCleared => "took an ended agent key off the list",
+        Action::InstanceSettingsChanged => "changed the settings of this Hatchdoor",
     };
     tracing::info!(
         person = %entry.actor.name(),
@@ -288,6 +304,7 @@ pub fn log(entry: &Entry) {
         vault = entry.vault.as_ref().map(|vault| vault.name.as_deref().unwrap_or(&vault.vault_id)),
         key = entry.key.as_ref().map(|key| key.name.as_str()),
         level = entry.level.map(tracing::field::debug),
+        settings = (!entry.settings.is_empty()).then(|| entry.settings.join(", ")),
         way_in = entry.way_in,
         address = entry.address.as_deref().unwrap_or("unknown"),
         device = entry.device.as_deref().unwrap_or("unknown"),

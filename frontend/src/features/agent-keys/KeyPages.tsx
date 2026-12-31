@@ -84,7 +84,9 @@ function useKeyForm(page: OwnPage, before: AgentKey | null = null) {
             ? "name"
             : refusal.field === "vaults" || refusal.code === "vault_not_found"
               ? "vaults"
-              : null,
+              : refusal.field === "ends_at"
+                ? "end"
+                : null,
         message: refusal.message,
       });
     }
@@ -176,6 +178,7 @@ export function MakeKey({
           form={form}
           onChange={change}
           owner={owner}
+          isAdmin={page.admin}
           wrong={wrong}
           nameField={nameField}
         />
@@ -262,6 +265,7 @@ export function ChangeKey({
           form={form}
           onChange={change}
           owner={owner}
+          isAdmin={page.admin}
           wrong={wrong}
           changing={before}
           nameField={nameField}

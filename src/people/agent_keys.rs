@@ -21,8 +21,64 @@ use crate::vault_registry::VaultId;
 const SECRET_STARTS: &str = "hdk-";
 /// ADR-49 cuts a client's name there too, and both go in a commit.
 const NAME_MAX_CHARS: usize = 100;
+/// How far ahead an admin key ends at most: a year (ADR-59 decision 5), and a
+/// day over for a year with a 29 February and for a browser whose clock is
+/// ahead of the server's.
+const ADMIN_KEY_LASTS: Duration = Duration::from_secs(366 * 24 * 60 * 60);
 /// The moment of a key's last use is saved this often at most.
 pub(super) const SAVE_KEY_USE_EVERY: Duration = Duration::from_secs(60);
+
+/// Reads a field of a [`KeyChange`] that was sent as `null` apart from one that
+/// was left out, for the doors that take one.
+pub fn sent<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::deserialize(value).map(Some)
+}
+
+/// The most a key lets its agent do, each including the one before it (ADR-59
+/// decision 2).
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyLevel {
+    Read,
+    ReadWrite,
+    /// An owner's work on the Vaults its person owns, and adding one.
+    Manage,
+    /// An admin's work, except on admins and on what protects the instance.
+    Admin,
+}
+
+impl KeyLevel {
+    /// As the web app says it.
+    pub fn in_words(self) -> &'static str {
+        match self {
+            Self::Read => Level::Read.in_words(),
+            Self::ReadWrite => Level::ReadWrite.in_words(),
+            Self::Manage => "manage",
+            Self::Admin => "admin",
+        }
+    }
+
+    /// What it lets an agent do with the notes of a Vault.
+    pub(super) fn on_notes(self) -> Level {
+        match self {
+            Self::Read => Level::Read,
+            _ => Level::ReadWrite,
+        }
+    }
+}
+
+impl From<Level> for KeyLevel {
+    fn from(level: Level) -> Self {
+        match level {
+            Level::Read => Self::Read,
+            Level::ReadWrite => Self::ReadWrite,
+        }
+    }
+}
 
 /// An agent key as it is on file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,7 +90,7 @@ pub struct KeyOnFile {
     #[serde(flatten)]
     pub opened_by: OpenedBy,
     /// The most its agent does on any Vault.
-    pub level: Level,
+    pub level: KeyLevel,
     pub vaults: KeyVaults,
     pub made_at: String,
     /// The ID of who made it, when that was somebody else.
@@ -55,7 +111,7 @@ pub enum OpenedBy {
 }
 
 /// Which Vaults a key reaches, of those its person does.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum KeyVaults {
     /// Every one, those shared with the person later included.
@@ -110,16 +166,16 @@ impl Agent {
 /// What someone asks for in a new key.
 pub struct NewKey {
     pub name: String,
-    pub level: Level,
+    pub level: KeyLevel,
     pub vaults: KeyVaults,
     pub ends_at: Option<String>,
 }
 
 /// What changes about a key. What is `None` stays.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct KeyChange {
     pub name: Option<String>,
-    pub level: Option<Level>,
+    pub level: Option<KeyLevel>,
     pub vaults: Option<KeyVaults>,
     /// `Some(None)` takes the end date away.
     pub ends_at: Option<Option<String>>,
@@ -132,14 +188,6 @@ impl KeyOnFile {
     }
 }
 
-impl KeyChange {
-    /// Whether the key could do more afterwards, which asks for proof.
-    fn gives_more_than(&self, key: &KeyOnFile) -> bool {
-        self.level.is_some_and(|level| level > key.level)
-            || (self.vaults.as_ref()).is_some_and(|vaults| vaults.is_wider_than(&key.vaults))
-    }
-}
-
 /// A key just made. The secret exists nowhere else.
 pub struct MadeKey {
     pub id: String,
@@ -147,12 +195,12 @@ pub struct MadeKey {
 }
 
 /// A key as its person and the admins see it.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
 pub struct ListedKey {
     pub id: String,
     pub person_id: String,
     pub name: String,
-    pub level: Level,
+    pub level: KeyLevel,
     /// A picked Vault the person does not reach now is left out.
     pub vaults: KeyVaults,
     pub made_at: String,
@@ -168,7 +216,7 @@ pub struct ListedKey {
 pub struct NoticedKey {
     pub id: String,
     pub name: String,
-    pub level: Level,
+    pub level: KeyLevel,
     pub vaults: KeyVaults,
 }
 
@@ -225,20 +273,21 @@ impl PeopleAccess {
     }
 
     /// Make a key for an agent of the person with this ID. An admin makes one
-    /// for somebody else. `proof` is as in [`Self::prove`].
+    /// for somebody else, and an admin key makes one for a person who is no
+    /// admin. `proof` is as in [`Self::prove`].
     pub async fn make_key(
         &self,
-        actor: &Actor,
+        by: impl Into<Doer>,
         person_id: String,
         asked: NewKey,
         proof: Option<String>,
         caller: Caller,
     ) -> Result<MadeKey, Refused> {
-        let own = person_id == actor.person().id;
+        let by = by.into();
+        let own = by.in_person(&person_id).is_some();
         if !own {
-            self.require_admin(actor)?;
+            self.require_admin_for(&by, &person_id)?;
         }
-        self.prove(actor, proof).await?;
         let code = fingerprint::new_code().map_err(Refused::Failed)?;
         let made = MadeKey {
             id: new_id()?,
@@ -253,16 +302,21 @@ impl PeopleAccess {
             level: asked.level,
             vaults: asked.vaults,
             made_at: self.written_now(),
-            made_by: (!own).then(|| actor.person().id.clone()),
+            made_by: (!own).then(|| by.person().id.clone()),
             ends_at: self.accept_end(asked.ends_at)?,
             last_used_at: None,
             person_id,
         };
-        self.change_keys(actor, caller, move |records, act| {
-            records.proved(act.actor, act.now)?;
-            if !own {
-                records.admin_behind(act.actor, act.now)?;
-            }
+        {
+            let on_file = self.on_file();
+            let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
+            records.accept_admin_key(&by, &key, self.inner.clock.now())?;
+        }
+        self.prove_by(&by, proof).await?;
+        self.change_keys(by, caller, move |records, act| {
+            records.proved_by(act.by, act.now)?;
+            records.may_change_keys_of(act, &key.person_id)?;
+            records.accept_admin_key(act.by, &key, act.now)?;
             let person = records
                 .person(&key.person_id)
                 .ok_or(Refused::NoSuchPerson)?;
@@ -279,11 +333,13 @@ impl PeopleAccess {
         Ok(made)
     }
 
-    /// Change a key of one's own, one that has not ended. `proof` is needed
-    /// when it could do more afterwards.
+    /// Change a key of the person with this ID, one that has not ended. Who
+    /// may is as for [`Self::make_key`]. `proof` is needed when it could do
+    /// more afterwards.
     pub async fn change_key(
         &self,
-        actor: &Actor,
+        by: impl Into<Doer>,
+        person_id: String,
         key_id: String,
         mut change: KeyChange,
         proof: Option<String>,
@@ -295,37 +351,39 @@ impl PeopleAccess {
         if let Some(ends_at) = &mut change.ends_at {
             *ends_at = self.accept_end(ends_at.take())?;
         }
+        let by = by.into();
+        if by.in_person(&person_id).is_none() {
+            self.require_admin_for(&by, &person_id)?;
+        }
         let gives_more = {
             let on_file = self.on_file();
             let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
-            change.gives_more_than(records.key_of(&actor.person().id, &key_id)?)
+            let before = records.key_of(&person_id, &key_id)?;
+            let key = before.changed_by(change.clone());
+            if !before.has_ended(self.inner.clock.now()) {
+                records.accept_admin_key(&by, &key, self.inner.clock.now())?;
+            }
+            key.gives_more_than(before)
         };
         if gives_more {
-            self.prove(actor, proof).await?;
+            self.prove_by(&by, proof).await?;
         }
-        self.change_keys(actor, caller, move |records, act| {
-            let person_id = &act.actor.person().id;
-            let before = records.key_of(person_id, &key_id)?.clone();
+        self.change_keys(by, caller, move |records, act| {
+            records.may_change_keys_of(act, &person_id)?;
+            let before = records.key_of(&person_id, &key_id)?.clone();
             if before.has_ended(act.now) {
                 return Err(Refused::KeyEnded);
             }
+            let picks = change.vaults.is_some();
+            let mut key = before.changed_by(change);
             // Asked here again: it can have been narrowed meanwhile.
-            if change.gives_more_than(&before) {
-                records.proved(act.actor, act.now)?;
+            if key.gives_more_than(&before) {
+                records.proved_by(act.by, act.now)?;
             }
-            let mut key = before.clone();
-            if let Some(name) = change.name {
-                key.name = name;
+            if picks {
+                key.vaults = records.accept_picks(key.vaults, &person_id)?;
             }
-            if let Some(level) = change.level {
-                key.level = level;
-            }
-            if let Some(vaults) = change.vaults {
-                key.vaults = records.accept_picks(vaults, person_id)?;
-            }
-            if let Some(ends_at) = change.ends_at {
-                key.ends_at = ends_at;
-            }
+            records.accept_admin_key(act.by, &key, act.now)?;
             if key == before {
                 return Ok(Vec::new());
             }
@@ -346,19 +404,17 @@ impl PeopleAccess {
     }
 
     /// Cancel a key of the person with this ID, or take one that has ended off
-    /// the list. Its own person and any admin do, and nobody is asked for
-    /// proof.
+    /// the list. Its own person and any admin do, and an admin key does unless
+    /// that person is an admin. Nobody is asked for proof.
     pub async fn cancel_key(
         &self,
-        actor: &Actor,
+        by: impl Into<Doer>,
         person_id: String,
         key_id: String,
         caller: Caller,
     ) -> Result<(), Refused> {
-        self.change_keys(actor, caller, move |records, act| {
-            if act.actor.person().id != person_id {
-                records.admin_behind(act.actor, act.now)?;
-            }
+        self.change_keys(by.into(), caller, move |records, act| {
+            records.may_change_keys_of(act, &person_id)?;
             let key = records.key_of(&person_id, &key_id)?.clone();
             records.keys.retain(|each| each.id != key.id);
             let action = if key.has_ended(act.now) {
@@ -374,20 +430,21 @@ impl PeopleAccess {
 
     async fn change_keys(
         &self,
-        actor: &Actor,
+        by: Doer,
         caller: Caller,
         change: impl FnOnce(&mut Records, &Act<'_>) -> Result<Vec<Entry>, Refused> + Send + 'static,
     ) -> Result<(), Refused> {
-        let actor = actor.clone();
         self.off_the_async_threads(move |people| {
             let from = caller.came_from();
             let act = Act {
-                actor: &actor,
+                by: &by,
                 from: &from,
                 now: people.inner.clock.now(),
             };
             people.change(Unsaved::Undone, |records| {
-                records.behind(&actor, act.now)?;
+                if let Doer::Person(actor) = &by {
+                    records.behind(actor, act.now)?;
+                }
                 change(records, &act)
             })
         })
@@ -416,6 +473,19 @@ fn accept_key_name(raw: &str) -> Result<String, Refused> {
 }
 
 impl KeyOnFile {
+    /// The key as `change` makes it. One raised to admin reaches every Vault.
+    fn changed_by(&self, change: KeyChange) -> Self {
+        let raised = change.level == Some(KeyLevel::Admin) && self.level != KeyLevel::Admin;
+        let every = raised.then_some(KeyVaults::Every);
+        Self {
+            name: change.name.unwrap_or_else(|| self.name.clone()),
+            level: change.level.unwrap_or(self.level),
+            vaults: (change.vaults.or(every)).unwrap_or_else(|| self.vaults.clone()),
+            ends_at: change.ends_at.unwrap_or_else(|| self.ends_at.clone()),
+            ..self.clone()
+        }
+    }
+
     /// One whose end cannot be read has ended.
     pub(super) fn has_ended(&self, now: SystemTime) -> bool {
         self.ends_at
@@ -447,39 +517,110 @@ impl From<&Agent> for EntryKey {
 impl Records {
     /// Who presents `key`, while it works and its person is here.
     fn agent_of(&self, key: &KeyOnFile, now: SystemTime) -> Option<Agent> {
-        let person = self.person(&key.person_id)?;
-        (!key.has_ended(now)).then(|| Agent {
+        self.key_works(key, now).map(|person| Agent {
             key_id: Arc::from(key.id.as_str()),
             key_name: key.name.clone(),
             person: person_ref(person),
         })
     }
 
+    /// The person of a key that works at `now`. An admin key needs one who is
+    /// an admin still, whatever a crash left on file.
+    fn key_works(&self, key: &KeyOnFile, now: SystemTime) -> Option<&Person> {
+        self.person(&key.person_id)
+            .filter(|person| person.admin || key.level != KeyLevel::Admin)
+            .filter(|_| !key.has_ended(now))
+    }
+
     /// The level of a key that works at `now`, cut to `most`.
-    pub(super) fn key_level(&self, key_id: &str, most: Level, now: SystemTime) -> Option<Level> {
+    pub(super) fn key_level(
+        &self,
+        key_id: &str,
+        most: KeyLevel,
+        now: SystemTime,
+    ) -> Option<KeyLevel> {
         let key = self.keys.iter().find(|key| key.id == key_id)?;
-        (!key.has_ended(now)).then(|| key.level.min(most))
+        self.key_works(key, now).map(|_| key.level.min(most))
     }
 
     /// What a key lets its agent do with this Vault at `now`: the lower of its
-    /// level and what its person holds there, on a Vault it includes. A key
-    /// manages nothing.
+    /// level and what its person holds there, on a Vault it includes. At manage
+    /// it manages the ones its person owns, also when that person is an admin,
+    /// and at admin every one.
     pub(super) fn reach_of_key(
         &self,
         key_id: &str,
         vault_id: VaultId,
-        most: Level,
+        most: KeyLevel,
         now: SystemTime,
     ) -> Reach {
-        let level = self.key_level(key_id, most, now).and_then(|level| {
-            let key = self.keys.iter().find(|key| key.id == key_id)?;
-            let person_has = self.reach(&key.person_id, vault_id).level?;
-            (key.vaults.includes(vault_id)).then(|| person_has.min(level))
-        });
+        let key = self.keys.iter().find(|key| key.id == key_id);
+        let key = key.filter(|key| key.vaults.includes(vault_id));
+        let Some((key, level)) = key.zip(self.key_level(key_id, most, now)) else {
+            return Reach::default();
+        };
+        let person_has = self.reach(&key.person_id, vault_id);
         Reach {
-            level,
-            manages: false,
+            level: person_has.level.map(|has| has.min(level.on_notes())),
+            manages: match level {
+                KeyLevel::Admin => person_has.manages,
+                KeyLevel::Manage => self.owns(&key.person_id, vault_id),
+                KeyLevel::Read | KeyLevel::ReadWrite => false,
+            },
         }
+    }
+
+    /// A Vault an agent added joins the ones its key reaches.
+    pub(super) fn reach_added(&mut self, agent: &Agent, vault_id: VaultId) {
+        let mut keys = self.keys.iter_mut();
+        let key = keys.find(|key| key.id == **agent.key_id());
+        if let Some(KeyVaults::Picked(picked)) = key.map(|key| &mut key.vaults)
+            && !picked.contains(&vault_id)
+        {
+            picked.push(vault_id);
+        }
+    }
+
+    /// Whether they may make, change or cancel a key of the person with this
+    /// ID: that person, an admin, or an admin key when that is no admin.
+    fn may_change_keys_of(&self, act: &Act<'_>, person_id: &str) -> Result<(), Refused> {
+        if act.by.in_person(person_id).is_some() {
+            return Ok(());
+        }
+        self.admin_behind(act.by, act.now)?;
+        self.spares_admins(act.by, person_id)
+    }
+
+    /// What an admin key has to be: made by a signed-in admin for themselves,
+    /// for every Vault, and with an end. Any other key passes.
+    fn accept_admin_key(&self, by: &Doer, key: &KeyOnFile, now: SystemTime) -> Result<(), Refused> {
+        let unusable = |field, message| Err(Refused::Unusable { field, message });
+        if key.level != KeyLevel::Admin {
+            return Ok(());
+        }
+        if matches!(by, Doer::Agent { .. }) {
+            return Err(Refused::NotForAKey);
+        }
+        self.admin_behind(by, now)?;
+        if by.in_person(&key.person_id).is_none() {
+            return unusable(
+                "level",
+                "You can make an admin key only for an agent of your own.",
+            );
+        }
+        if key.vaults != KeyVaults::Every {
+            return unusable(
+                "vaults",
+                "An admin key always reaches every Vault you can reach.",
+            );
+        }
+        let Some(end) = key.ends_at.as_deref().and_then(read_time) else {
+            return unusable("ends_at", "An admin key needs an end date.");
+        };
+        if end > now + ADMIN_KEY_LASTS {
+            return unusable("ends_at", "An admin key lasts a year at most.");
+        }
+        Ok(())
     }
 
     fn key_of(&self, person_id: &str, key_id: &str) -> Result<&KeyOnFile, Refused> {
@@ -551,9 +692,16 @@ impl Records {
 
     /// End every key of someone who is removed, and give those back.
     pub(super) fn end_keys_of(&mut self, person_id: &str) -> Vec<KeyOnFile> {
-        let (ended, kept) = std::mem::take(&mut self.keys)
-            .into_iter()
-            .partition(|key| key.person_id == person_id);
+        self.end_keys(|key| key.person_id == person_id)
+    }
+
+    /// The same for the admin keys of someone who is no admin any more.
+    pub(super) fn end_admin_keys_of(&mut self, person_id: &str) -> Vec<KeyOnFile> {
+        self.end_keys(|key| key.person_id == person_id && key.level == KeyLevel::Admin)
+    }
+
+    fn end_keys(&mut self, ends: impl Fn(&KeyOnFile) -> bool) -> Vec<KeyOnFile> {
+        let (ended, kept) = std::mem::take(&mut self.keys).into_iter().partition(ends);
         self.keys = kept;
         ended
     }
@@ -561,20 +709,22 @@ impl Records {
     /// Tell its person on their other devices, or on all of them when an admin
     /// did it. A second change to one key on one device takes the place of the
     /// first, so that many of them push nothing else out of the list.
-    fn tell_of_key(
+    pub(super) fn tell_of_key(
         &mut self,
         act: &Act<'_>,
         what: NoticeOf,
         key: &KeyOnFile,
     ) -> Result<(), Refused> {
-        let own = act.actor.person().id == key.person_id;
-        let on = if own {
-            let (sign_in, _) = self.behind(act.actor, act.now)?;
-            sign_in.known_as().to_string()
-        } else {
-            String::new()
+        let own = act.by.in_person(&key.person_id);
+        let on = match own {
+            Some(actor) => {
+                let (sign_in, _) = self.behind(actor, act.now)?;
+                sign_in.known_as().to_string()
+            }
+            None => String::new(),
         };
-        let by = (!own).then(|| act.actor.person().sign_in_name.clone());
+        let own = own.is_some();
+        let by = (!own).then(|| act.by.person().sign_in_name.clone());
         // Where an admin was is not the person's to know.
         let from = if own {
             act.from.clone()
@@ -601,7 +751,7 @@ impl Records {
     }
 
     pub(super) fn key_entry(&self, act: &Act<'_>, action: Action, key: &KeyOnFile) -> Entry {
-        let own = act.actor.person().id == key.person_id;
+        let own = act.by.in_person(&key.person_id).is_some();
         let person = self.people.iter().find(|each| each.id == key.person_id);
         Entry {
             person: person

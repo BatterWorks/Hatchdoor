@@ -56,7 +56,7 @@ pub use removed_vaults::{
     bring_vault_back_handler, delete_vault_files_handler, forget_removed_vault_handler,
     give_vault_handler, removed_vaults_handler,
 };
-pub use settings::{MAX_IN_MEMORY_UPLOAD_BYTES, get_settings_handler, patch_settings_handler};
+pub use settings::{get_settings_handler, patch_settings_handler};
 #[cfg(test)]
 pub(crate) use spa::serve_test_index;
 pub use spa::{spa_index_handler, spa_not_found_handler, spa_note_handler};

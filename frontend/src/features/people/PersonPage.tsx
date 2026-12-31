@@ -491,7 +491,11 @@ function ChangeAdmin({
 }) {
   const { page } = useOwnPage();
   // As it was when the question came up.
-  const [{ admin, sign_in_name: name, you }] = useState(person);
+  const [{ admin, sign_in_name: name, you, agent_keys: keys }] =
+    useState(person);
+  const adminKeys = (keys ?? [])
+    .filter((key) => key.level === "admin" && !key.ended)
+    .map((key) => key.name);
   const [otherAdmins] = useState(othersNow);
   const words = !admin
     ? {
@@ -526,6 +530,15 @@ function ChangeAdmin({
       onCancel={onClose}
     >
       <p>{words.what}</p>
+      {admin && adminKeys.length > 0 ? (
+        <p>
+          {you ? "Your" : "Their"}{" "}
+          {adminKeys.length === 1 ? "admin key" : "admin keys"}{" "}
+          <ListOf names={adminKeys} />{" "}
+          {adminKeys.length === 1 ? "stops" : "stop"} at once. Other agent keys
+          keep working.
+        </p>
+      ) : null}
       {admin && you ? (
         <p>
           Only <ListOf names={otherAdmins} last="or" /> can make you an admin

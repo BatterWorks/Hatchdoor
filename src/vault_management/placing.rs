@@ -70,7 +70,7 @@ impl VaultCollectionManagement<'_> {
             DescribedSource::ManagedGit { .. } => self.place_clone(name, asked),
             DescribedSource::Local { .. } | DescribedSource::ExistingGit { .. } => {
                 if self.access.runs_the_instance().is_err() {
-                    return Err(folder_needs_admin(None));
+                    return Err(self.folder_needs_admin(None));
                 }
                 let source = asked
                     .resolved_against(None)
@@ -82,8 +82,20 @@ impl VaultCollectionManagement<'_> {
         }
     }
 
+    /// Only an admin, or an admin key, names a folder of the server. An agent
+    /// hears which level its key has and which one that takes.
+    pub(super) fn folder_needs_admin(&self, vault_id: Option<VaultId>) -> VaultOperationError {
+        let mut message =
+            "Only an admin can choose a folder on the server for a Vault. Nothing changed."
+                .to_string();
+        if let Err(refused @ Refused::KeyTooLow { .. }) = self.access.key_has(KeyLevel::Admin) {
+            message = format!("{message} {}", refused.told().message);
+        }
+        VaultOperationError::new("vault_folder_needs_admin", message, vault_id, false)
+    }
+
     /// A Git import goes into the home folder of whoever makes it. Where there
-    /// is none to go to, one of an admin or an agent goes where 2.x put it.
+    /// is none to go to, one of an admin or an admin key goes where 2.x put it.
     pub(super) fn place_clone(
         &self,
         name: &str,
@@ -91,7 +103,7 @@ impl VaultCollectionManagement<'_> {
     ) -> Result<Placed, VaultOperationError> {
         let in_the_state_folder = asked
             .resolved_against(None)
-            .ok_or_else(|| folder_needs_admin(None))?;
+            .ok_or_else(|| self.folder_needs_admin(None))?;
         let in_the_state_folder = normalize_structural_source(in_the_state_folder)
             .map_err(|error| registry_error(error, None))?;
         let VaultSource::ManagedGit {
@@ -102,7 +114,7 @@ impl VaultCollectionManagement<'_> {
             poll_interval_secs,
         } = in_the_state_folder.clone()
         else {
-            return Err(folder_needs_admin(None));
+            return Err(self.folder_needs_admin(None));
         };
         let home = match self.state.people.home_of(&self.access) {
             Ok(home) => home,
@@ -358,15 +370,6 @@ pub(super) fn no_folder_named(vault_id: Option<VaultId>) -> VaultOperationError 
     VaultOperationError::new(
         "invalid_vault_definition",
         "Say which folder on the server the Vault is in.",
-        vault_id,
-        false,
-    )
-}
-
-pub(super) fn folder_needs_admin(vault_id: Option<VaultId>) -> VaultOperationError {
-    VaultOperationError::new(
-        "vault_folder_needs_admin",
-        "Only an admin can choose a folder on the server for a Vault. Nothing changed.",
         vault_id,
         false,
     )

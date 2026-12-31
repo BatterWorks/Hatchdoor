@@ -35,7 +35,7 @@ If the Vault shows an error once it is added, the usual causes are:
 
 If you left `HOST_VAULT_PATH` out of `.env`, Hatchdoor sees a `vault` folder next to `compose.yaml`. It starts empty, and Hatchdoor never fills it with example notes, so a Vault made from it stays empty until you add Markdown files or write notes in Hatchdoor.
 
-Adding a Vault is for you to do: no agent key can do it in this version. An agent that [[How to deploy Hatchdoor with an agent|installs Hatchdoor for you]] adds the first one with your own sign-in.
+An agent that [[How to deploy Hatchdoor with an agent|installs Hatchdoor for you]] adds the first one with your own sign-in. Later, an agent with a key at **Manage** can add an empty Vault or one from a Git address, and only one with an admin key can connect a folder. See [[Connect your agent#What a key may do]].
 
 ## Start with an empty Vault
 
@@ -76,7 +76,7 @@ You have two ways to fix it:
 - Point `HOST_VAULT_PATH` in `.env` at the folder that holds your notes, then restart Hatchdoor with `docker compose up -d`. The folder then appears in the list under `/data/vault`.
 - Keep the current folder and share another one too. Add a second line under `volumes:` in `compose.yaml`, such as `- /home/me/journal:/data/journal`, and restart. That folder is outside `/data/vault`, so the list does not show it: choose **Type a path instead** under the list and enter `/data/journal`.
 
-Or ask your agent to add it. An agent that can edit your deployment can make the first change and then create the Vault for you. With the second, the folder sits outside `/data/vault`, and Hatchdoor refuses to let an agent add a folder there, so add that Vault yourself from **Settings**. Once it exists, the agent can work in it like any other. This keeps a note with planted instructions from talking an agent into opening some other folder on the server.
+Or ask your agent to add it. An agent that can edit your deployment and has an admin key can make the first change and then create the Vault for you. With the second, the folder sits outside `/data/vault`, and Hatchdoor refuses to let an agent add a folder there, so add that Vault yourself from **Settings**. Once it exists, the agent can work in it like any other. This keeps a note with planted instructions from talking an agent into opening some other folder on the server.
 
 To connect another local Vault later, do the same from **Settings** → **Add a Vault** and pick another folder. Want version history, or a Vault that comes from a Git repository? See [[How to set up a Git-backed Vault]].
 

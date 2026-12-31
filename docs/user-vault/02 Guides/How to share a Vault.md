@@ -8,7 +8,7 @@ Every Vault has one **owner**, and nobody else can read it until it is shared wi
 
 The owner is whoever added it. Every Vault that was there before anyone could sign in belongs to the first admin.
 
-An agent follows its person. It reaches a Vault only while the person it works for does, and does no more there than they can. When somebody loses a Vault, their agents lose it at the next call. See [[Connect your agent]].
+An agent follows its person. It reaches a Vault only while the person it works for does, and does no more there than they can. When somebody loses a Vault, their agents lose it at the next call. An agent with a key at **Manage** can share the Vaults its person owns, and one with an admin key any Vault. See [[Connect your agent#What a key may do]].
 
 ## Share a Vault with someone
 

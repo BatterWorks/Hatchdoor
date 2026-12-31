@@ -61,11 +61,13 @@ A sign-in name that somebody had is never given to anyone else, also not in othe
 
 ## Help someone back in
 
-Under **Ways in** on a person's page, **Make a reset link** is for a forgotten password, and **Remove** next to **Authenticator code** is for a lost phone. Both ask for the code from your phone first. Neither is there on your own page. [[How to get back in when you are locked out]] says what each one does, and when to use which.
+Under **Ways in** on a person's page, **Make a reset link** is for a forgotten password, and **Remove** next to **Authenticator code** is for a lost phone. Both ask for the code from your phone first. Neither is there on your own page. [[How to get back in when you are locked out]] says what each one does, and when to use which. An unused reset link stops working when its person becomes an admin, because an agent may have made it.
 
 ## Look after agent keys
 
 Everyone makes keys for their own agents ([[Connect your agent]]). **Settings** → **Agent access (MCP)** lists all of them, sorted by person, and so does **Agent keys** on each person's page. **Cancel** stops a key at once. You see what a key may do, never the key itself.
+
+A key marked **admin key** does an admin's work on this server. Only an admin can make one, for an agent of their own, and it has an end date a year away at most. Taking the admin role from somebody stops their admin keys at once, and Hatchdoor names them before you confirm. Their other keys keep working. An agent with an admin key can do most of what this page describes, but it cannot touch an admin or another admin key: [[The security model#Agent keys]].
 
 **Make a key for** a person, on their page, is for someone who would rather not do it themselves. The agent works as that person, never as you. You see the key once and pass it on, and Hatchdoor tells them about it at their next visit.
 

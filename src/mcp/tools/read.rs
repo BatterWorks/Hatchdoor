@@ -64,7 +64,7 @@ fn read_failure(error: OffloadedReadError) -> Result<Value, JsonRpcFailure> {
 /// `{code, message, vault_id?, retryable}` object, so an agent branches on
 /// `code` rather than on human text. Byte-identical to the body these tools
 /// used to decode back out of a proxied HTTP response.
-fn structured_error(error: VaultOperationError) -> Value {
+pub(super) fn structured_error(error: VaultOperationError) -> Value {
     tool_structured_error(
         serde_json::to_value(&error).unwrap_or_else(|_| json!({ "code": error.code })),
     )
@@ -94,7 +94,10 @@ fn tool_scope(raw: &str) -> Result<VaultScope, Value> {
     VaultScope::parse(raw).map_err(|error| structured_error(error.into_operation_error()))
 }
 
-fn parse<T: for<'de> Deserialize<'de>>(tool: &str, arguments: Value) -> Result<T, JsonRpcFailure> {
+pub(super) fn parse<T: for<'de> Deserialize<'de>>(
+    tool: &str,
+    arguments: Value,
+) -> Result<T, JsonRpcFailure> {
     serde_json::from_value(arguments).map_err(|error| {
         JsonRpcFailure::invalid_params(format!("Invalid {tool} arguments: {error}"))
     })
@@ -939,7 +942,7 @@ pub(super) async fn attachment_import_config_tool(
 /// One Vault collection management outcome: the core's typed response
 /// serialized through exactly the structure whose schema `tools/list`
 /// advertises, or its structured failure as a tool error.
-fn management_result<T: Serialize>(
+pub(super) fn management_result<T: Serialize>(
     result: Result<T, VaultOperationError>,
 ) -> Result<Value, JsonRpcFailure> {
     Ok(match result {
@@ -953,7 +956,7 @@ fn management_result<T: Serialize>(
 /// identically on both surfaces. Its refusal is an ordinary structured
 /// management error, so it flows through `management_result` with every other
 /// outcome rather than returning early on its own path.
-fn management_vault_id(raw: &str) -> Result<VaultId, VaultOperationError> {
+pub(super) fn management_vault_id(raw: &str) -> Result<VaultId, VaultOperationError> {
     crate::vault_management::parse_vault_id(raw)
 }
 
@@ -1189,9 +1192,11 @@ pub(super) async fn publish_recovery_branch_tool(
 ) -> Result<Value, JsonRpcFailure> {
     let args: VaultIdArgs = parse("publish_recovery_branch", arguments)?;
     let core = VaultCollectionManagement::new(&state, access);
-    management_result::<results::PublishRecoveryBranchResult>(
-        management_vault_id(&args.vault_id).and_then(|vault_id| core.publish_recovery(vault_id)),
-    )
+    let asked = match management_vault_id(&args.vault_id) {
+        Ok(vault_id) => core.publish_recovery(vault_id).await,
+        Err(error) => Err(error),
+    };
+    management_result::<results::PublishRecoveryBranchResult>(asked)
 }
 
 /// Unlike `sync_vault`/`retry_vault` above, this one talks to no Git remote:
@@ -1221,7 +1226,7 @@ fn scope_schema() -> Value {
     json!({"type":"string", "minLength":1, "description":"A canonical Vault ID or the literal all."})
 }
 
-fn vault_id_schema() -> Value {
+pub(super) fn vault_id_schema() -> Value {
     json!({"type":"string", "minLength":1, "description":"A canonical Vault ID. The literal all is invalid."})
 }
 
@@ -1307,6 +1312,26 @@ fn vault_source_schema() -> Value {
             }
         ]
     })
+}
+
+/// The same for an edit, where a folder left out is the one the Vault is on:
+/// `list_vaults` keeps it from everyone but an admin key.
+fn edited_vault_source_schema() -> Value {
+    let mut schema = vault_source_schema();
+    for shape in schema["oneOf"].as_array_mut().into_iter().flatten() {
+        for folder in ["path", "repository_path"] {
+            if !shape["properties"][folder].is_object() {
+                continue;
+            }
+            shape["properties"][folder]["description"] = json!(
+                "Absolute path to the folder on this machine. Leave it out to keep the folder the Vault is on, as when list_vaults does not show it to this key. Sending one needs an admin key."
+            );
+            if let Some(required) = shape["required"].as_array_mut() {
+                required.retain(|field| field != folder);
+            }
+        }
+    }
+    schema
 }
 
 /// The same to add a Vault, which can also start as a folder of its own.
@@ -1470,7 +1495,7 @@ pub(super) fn management_tools_list() -> Vec<Value> {
     vec![
         json!({
             "name": "create_vault",
-            "description": "Create a Vault definition with the shared revisioned collection contract. Read expected_registry_revision from list_vaults first; the create is rejected if the registry moved since. The registry assigns the immutable Vault ID after a successful create; use list_vaults to discover it. A local or existing_git source must name a folder inside the Vault mount (VAULT_PATH), after symlinks and .. are resolved; any other folder is refused with vault_path_outside_mount, which is not retryable: only the maintainer can add such a folder, from the web app. A new_folder source needs no folder from you, and neither does managed_git: its clone goes into a home folder named after the Vault, and list_vaults then shows it as existing_git with downloaded true. On an instance without a people folder the clone goes into Hatchdoor's own state directory instead.",
+            "description": "Create a Vault, which the key's person then owns, and which joins the Vaults picked for the key. Needs a key at manage. Read expected_registry_revision from list_vaults first; the create is rejected if the registry moved since. The registry assigns the immutable Vault ID after a successful create; use list_vaults to discover it. A local or existing_git source needs an admin key, or it is refused with vault_folder_needs_admin, and must name a folder inside the Vault mount (VAULT_PATH), after symlinks and .. are resolved; any other folder is refused with vault_path_outside_mount, which is not retryable: an admin can add such a folder in the web app. A new_folder source needs no folder from you, and neither does managed_git: its clone goes into a home folder named after the Vault, and list_vaults then shows it as existing_git with downloaded true. On an instance without a people folder an admin key's clone goes into Hatchdoor's own state directory instead, and any other key is refused with no_people_folder.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1490,14 +1515,14 @@ pub(super) fn management_tools_list() -> Vec<Value> {
         }),
         json!({
             "name": "edit_vault",
-            "description": "Edit exactly one Vault definition with optimistic registry revision control. This replaces the definition wholesale rather than patching named fields: read the Vault from list_vaults, change what you mean to change, and send the rest back unchanged. name and source are required for that reason, and an omitted exclude_patterns, archive_folder, or commit_identity clears the stored value rather than preserving it. The one exception is https_credentials, whose explicit keep|remove|replace action exists so a secret never has to be resent to survive an edit. An edit that moves a local or existing_git Vault to another folder must move it inside the Vault mount (VAULT_PATH), or it is refused with vault_path_outside_mount; a Vault the maintainer added outside the mount keeps its folder and stays editable in every other field, so send its path back unchanged.",
+            "description": "Rename a Vault or change its settings and its Git settings, with optimistic registry revision control. Needs a key at manage and a Vault its person owns, or an admin key for any Vault. This replaces the definition wholesale rather than patching named fields: read the Vault from list_vaults, change what you mean to change, and send the rest back unchanged. name and source are required for that reason, and an omitted exclude_patterns, archive_folder, or commit_identity clears the stored value rather than preserving it. The one exception is https_credentials, whose explicit keep|remove|replace action exists so a secret never has to be resent to survive an edit. An edit that moves a local or existing_git Vault to another folder needs an admin key and must move it inside the Vault mount (VAULT_PATH), or it is refused with vault_path_outside_mount; a Vault an admin added outside the mount keeps its folder and stays editable in every other field, so send its path back unchanged. list_vaults shows a key at manage no path: leave path or repository_path out then, and the Vault keeps its folder. Naming one with such a key is refused with vault_folder_needs_admin.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "vault_id": vault_id_schema(),
                     "expected_registry_revision": {"type":"integer","minimum":0,"description":"The registry_revision most recently read from list_vaults. A mismatch rejects the edit rather than overwriting a concurrent change."},
                     "name": {"type":"string","minLength":1},
-                    "source": vault_source_schema(),
+                    "source": edited_vault_source_schema(),
                     "exclude_patterns": exclude_patterns_schema(),
                     "https_credentials": https_credentials_patch_schema(),
                     "confirm_identity_change": {

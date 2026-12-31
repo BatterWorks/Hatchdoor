@@ -24,11 +24,12 @@ use schemars::{JsonSchema, Schema};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::people::PeopleList;
 use crate::search::compact::CompactSearchResponse;
 use crate::search::vault_scoped::VaultSearchResponse;
 use crate::vault::AttachmentInfo;
 use crate::vault_management::{
-    VaultDiscoveryResponse, VaultMutationResponse, VaultScheduleResponse,
+    RemovedVaults, VaultDiscoveryResponse, VaultMutationResponse, VaultScheduleResponse,
 };
 use crate::vault_read::{
     NoteQueryResponse, SavedQueryEvaluation, TextMatchResponse, VaultGraph, VaultQualifiedLinks,
@@ -86,6 +87,52 @@ pub type SyncVaultResult = VaultScheduleResponse;
 pub type RetryVaultResult = VaultScheduleResponse;
 pub type PublishRecoveryBranchResult = VaultScheduleResponse;
 pub type RefreshVaultResult = VaultScheduleResponse;
+pub type GiveVaultResult = VaultMutationResponse;
+pub type BringBackVaultResult = VaultMutationResponse;
+pub type ListRemovedVaultsResult = RemovedVaults;
+
+/// It is done, and there is nothing else to tell.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DoneResult {
+    pub ok: bool,
+}
+
+/// A link that works once, for one person.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct OneTimeLinkResult {
+    pub link: String,
+    pub ends_at: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AddPersonResult {
+    pub person_id: String,
+    pub sign_in_name: String,
+    /// The link they join with.
+    pub invite: OneTimeLinkResult,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AddGroupResult {
+    pub group_id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct MakeAgentKeyResult {
+    pub key_id: String,
+    /// The secret itself. No later answer shows it again.
+    pub key: String,
+    /// Where an agent uses it. `null` when Hatchdoor does not know its own
+    /// address.
+    pub address: Option<String>,
+}
+
+/// The settings an agent may change, as they are now.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SettingsResult {
+    pub settings: Vec<crate::settings::SettingResponse>,
+}
 
 // ---------------------------------------------------------------------------
 // Setup-tool results (always advertised, answered before any Vault exists)
@@ -510,6 +557,30 @@ output_schemas! {
     "retry_vault" => RetryVaultResult,
     "publish_recovery_branch" => PublishRecoveryBranchResult,
     "refresh_vault" => RefreshVaultResult,
+    // An owner's and an admin's work besides
+    "list_people" => PeopleList,
+    "share_vault" => DoneResult,
+    "stop_sharing_vault" => DoneResult,
+    "add_person" => AddPersonResult,
+    "rename_person" => DoneResult,
+    "remove_person" => DoneResult,
+    "make_invite_link" => OneTimeLinkResult,
+    "make_reset_link" => OneTimeLinkResult,
+    "cancel_reset_link" => DoneResult,
+    "remove_authenticator" => DoneResult,
+    "add_group" => AddGroupResult,
+    "rename_group" => DoneResult,
+    "remove_group" => DoneResult,
+    "add_person_to_group" => DoneResult,
+    "remove_person_from_group" => DoneResult,
+    "make_agent_key" => MakeAgentKeyResult,
+    "change_agent_key" => DoneResult,
+    "cancel_agent_key" => DoneResult,
+    "give_vault" => GiveVaultResult,
+    "list_removed_vaults" => ListRemovedVaultsResult,
+    "bring_back_vault" => BringBackVaultResult,
+    "get_settings" => SettingsResult,
+    "change_settings" => SettingsResult,
     // Note/attachment write tools
     "create_note" => NoteWriteResult,
     "update_note" => NoteWriteResult,
@@ -581,12 +652,12 @@ mod schema_tests {
             .collect();
         let total = names.len();
         assert_eq!(
-            total, 52,
-            "3 setup + 19 read + 2 manual + 1 batch + 9 management + 18 write tools"
+            total, 75,
+            "3 setup + 19 read + 2 manual + 1 batch + 9 management + 23 managing + 18 write tools"
         );
         names.sort();
         names.dedup();
-        assert_eq!(names.len(), 52, "tool names are unique across catalogues");
+        assert_eq!(names.len(), 75, "tool names are unique across catalogues");
 
         for name in &names {
             assert!(
