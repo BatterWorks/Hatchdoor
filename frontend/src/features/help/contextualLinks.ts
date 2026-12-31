@@ -74,6 +74,11 @@ export const CONTEXTUAL_HELP = {
     page: "guides/how-to-get-back-in-when-you-are-locked-out",
     topic: "Getting back in",
   },
+  addHttps: {
+    page: "get-started/install-hatchdoor-with-docker-compose",
+    heading: "behind-a-reverse-proxy",
+    topic: "Adding HTTPS",
+  },
   damagedPeopleFiles: {
     page: TROUBLESHOOTING,
     heading: "nobody-can-sign-in-right-now",

@@ -63,6 +63,33 @@ pub async fn spa_not_found_handler(State(state): State<AppState>, uri: Uri) -> R
     })
 }
 
+/// The page for someone who came over plain HTTP from outside, or from
+/// `everywhere` with "HTTPS only" on (ADR-58 decision 8). The app draws it
+/// (`HttpsNeededPage.tsx`), once the answer to its first question says so. The
+/// same words are in the page itself, for a browser that runs no scripts.
+pub(crate) fn needs_https_page(everywhere: bool) -> Html<String> {
+    const EVERYWHERE: &str = "<h1>Hatchdoor won't sign you in here</h1>\
+        <p>This Hatchdoor takes encrypted connections only, at home too, and this one isn't \
+        encrypted. Someone in between could read your password.</p>\
+        <p>Use the address that starts with <strong>https://</strong>. If you run this Hatchdoor, \
+        the manual shows how to set up encryption (HTTPS).</p>";
+    const FROM_OUTSIDE: &str = "<h1>Hatchdoor won't sign you in here</h1>\
+        <p>You are reaching it from outside its home network, and the connection isn't encrypted. \
+        Someone in between could read your password.</p>\
+        <p>Use the address that starts with <strong>https://</strong>, if you were given one. At \
+        home, this address keeps working. If you run this Hatchdoor, the manual shows how to add \
+        encryption (HTTPS).</p>";
+    let words = if everywhere { EVERYWHERE } else { FROM_OUTSIDE };
+    Html(match read_index() {
+        Some(html) => html.replacen(
+            "</body>",
+            &format!("<noscript>{words}</noscript></body>"),
+            1,
+        ),
+        None => words.to_string(),
+    })
+}
+
 fn frontend_not_built() -> Response {
     (
         StatusCode::SERVICE_UNAVAILABLE,

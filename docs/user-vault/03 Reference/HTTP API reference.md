@@ -16,6 +16,8 @@ All request and response bodies are JSON unless noted. Errors from the `/api/v1/
 
 ## Auth model
 
+**Plain HTTP from outside the home network** gets `403` on every route, before any other check: `{"code": "https_needed", "error"}` with the header `X-Hatchdoor-Https: required` (`required-everywhere` while `HATCHDOOR_HTTPS_ONLY` is on), a JSON-RPC error with code `-32000` on `/mcp`, and a page for a browser that opens an address. With `HATCHDOOR_HTTPS_ONLY` on, so does plain HTTP from home. The app's own files and the open pages of the manual still answer, as to a caller without a sign-in. A demo takes plain HTTP from everywhere while that setting is off. See [[The security model#HTTPS]].
+
 | Surface | Auth |
 | --- | --- |
 | `/health`, `/ready`, `/api/startup-status` | None, always |
@@ -38,13 +40,21 @@ All request and response bodies are JSON unless noted. Errors from the `/api/v1/
 > [!warning]
 > In demo mode the settings, model setup and sign-in routes do not exist (`404`, or `405` for a `POST`), and every Vault-scoped route does: reads are public, and writes and Vault control answer `403 demo_read_only`. A `404` on a `/api/v1/vaults/...` path does not mean the route is missing. Check the method and the mode first.
 
-A sign-in is a cookie, which `POST /api/v1/sign-in`, `POST /api/v1/setup`, `POST /api/v1/invite` and `POST /api/v1/reset` set (see [[#Signing in]]). Its name starts with `hatchdoor_sign_in_` and ends with a few characters of this install's own, so that two installs at one host name do not replace each other's: keep the cookie under the name it came with. It works on every route above that needs a sign-in, reads and changes alike, and there is no other way to send it: no header and no query parameter carries it. An agent key is sent as `Authorization: Bearer <key>`, where the word `Bearer` may be in any case.
+A sign-in is a cookie, which `POST /api/v1/sign-in`, `POST /api/v1/setup`, `POST /api/v1/invite` and `POST /api/v1/reset` set (see [[#Signing in]]). Its name starts with `hatchdoor_sign_in_` and ends with a few characters of this install's own, so that two installs at one host name do not replace each other's: keep the cookie under the name it came with. Over HTTPS the name starts with `__Host-hatchdoor_sign_in_` and the cookie is `Secure`. That one counts over HTTPS only, and the other over plain HTTP only. It works on every route above that needs a sign-in, reads and changes alike, and there is no other way to send it: no header and no query parameter carries it. An agent key is sent as `Authorization: Bearer <key>`, where the word `Bearer` may be in any case.
 
 Every authentication `401` Hatchdoor sends, the manual's private pages and `/mcp` included, carries `X-Hatchdoor-Auth: required`. A sign-in proxy in front of Hatchdoor can answer `401` too: the web app opens its sign-in page only when the header is there, and otherwise sends the browser to sign in with the proxy. See [[How to troubleshoot common problems#Sign-in may be required]].
 
 Outside demo mode, every route except `/mcp` answers `403` to a request other than `GET`, `HEAD` or `OPTIONS` that comes from another website: a `Sec-Fetch-Site` other than `same-origin` or `none`, or, without that header, an `Origin` that is neither the address the request was sent to nor `HATCHDOOR_PUBLIC_URL`'s. A request with neither header passes this check, so a script needs none of them. See [[The security model#Changes sent from another website]].
 
-Every response, on every route including `/mcp`, carries `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`, so no page can show Hatchdoor in a frame. A response with a policy of its own, such as an SVG asset's `sandbox`, keeps it with `frame-ancestors 'none'` added: `sandbox; frame-ancestors 'none'`.
+Every response, on every route including `/mcp`, carries these headers:
+
+| Header | Value |
+| --- | --- |
+| `Content-Security-Policy` | `script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`. A demo that counts its visits has the origin of its Umami script after both `'self'`. A response with a policy of its own, such as an SVG asset's `sandbox`, keeps it, with this one after it |
+| `X-Frame-Options` | `DENY` |
+| `X-Content-Type-Options` | `nosniff` |
+| `Referrer-Policy` | `same-origin` |
+| `Strict-Transport-Security` | `max-age=31536000`, only over HTTPS and only while `HATCHDOOR_HTTPS_ONLY` is on |
 
 ## Health & startup
 
@@ -77,7 +87,7 @@ Every body and answer is JSON, and every answer carries `Cache-Control: no-store
 
 A request can say whose it is meant to be with the header `X-Hatchdoor-Person` and that person's `id`, as the web app does. When the sign-in it carries belongs to somebody else, the answer is the same `401` as without a sign-in, and nothing is changed. The routes that need no sign-in ignore the header.
 
-The routes that sign in set a second cookie beside the sign-in, `hatchdoor_device_` and the same characters. It opens nothing. Send it back at the next sign-in, and the person is not told that a new device signed in as them.
+The routes that sign in set a second cookie beside the sign-in, `hatchdoor_device_` and the same characters, with `__Host-` in front over HTTPS. It opens nothing. Send it back at the next sign-in, and the person is not told that a new device signed in as them.
 
 A refusal is `{"code", "error", "field"?}`, with a sentence for people in `error`. `authenticator_setup_needed` also brings `authenticator`: `{"key", "address", "scan"}`, a new key, the `otpauth://` address that hands it to an app, and the square code to scan as rows of `0` and `1`. Hatchdoor keeps nothing of it until the key comes back with a code.
 
@@ -87,6 +97,7 @@ A refusal is `{"code", "error", "field"?}`, with a sentence for people in `error
 | `401` | `authenticator_code_needed` | The password was right, and the code is missing. |
 | `401` | `authenticator_setup_needed` | The name and the password will do, and the person has no code yet: send `authenticator_key` and `authenticator_code` with them. |
 | `401` | `wrong_authenticator_code` | The code was wrong, is no longer valid or was used before. `error` says which. |
+| `429` | `too_many_tries` | Too many wrong guesses from this address or at this name. `Retry-After` has the seconds to wait, 30 at most. Every route that takes a password, a code, an agent key or the code of a link can answer this, `/api/v1/me*` and `/mcp` included. See [[The security model#Wrong guesses]]. |
 | `409` | `not_set_up` | Nobody has set this Hatchdoor up, so nobody can sign in. |
 | `410` | `setup_link_dead` | The setup link was used, is older than 24 hours, was replaced by a newer one, or somebody has finished the setup. |
 | `409` | `sign_in_name_changed` | An admin gave the person another name since they opened their invite link or reset link. `error` says which, and the link still works. |

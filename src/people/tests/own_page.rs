@@ -23,11 +23,23 @@ pub(super) struct Browser {
 }
 
 impl Browser {
-    pub(super) fn at(instance: &TestInstance, address: &str, user_agent: &'static str) -> Self {
+    /// From outside it comes over HTTPS, through [`PROXY`].
+    pub(super) fn at(
+        instance: &TestInstance,
+        address: &'static str,
+        user_agent: &'static str,
+    ) -> Self {
+        let at = address.trim_matches(['[', ']']).parse().expect("address");
+        let (connection, headers) = if crate::arrival::is_home(at) {
+            (address, Vec::new())
+        } else {
+            let headers = [("x-forwarded-for", address), ("x-forwarded-proto", "https")];
+            (PROXY, headers.to_vec())
+        };
         Self {
-            app: instance.app_from(format!("{address}:50001").parse().expect("address")),
+            app: instance.app_from(format!("{connection}:50001").parse().expect("address")),
             user_agent,
-            headers: Vec::new(),
+            headers,
             cookies: Vec::new(),
         }
     }
@@ -910,7 +922,7 @@ async fn a_device_is_known_by_a_mark_hatchdoor_gave_it() {
             .expect("a mark")
     };
     let (name, given) = mark(&laptop);
-    let mut stranger = Browser::at(&instance, "203.0.113.40", CHROME);
+    let mut stranger = Browser::at(&instance, "192.168.1.40", CHROME);
     stranger.cookies.push((name, "made up".to_string()));
     stranger.sign_in(&instance).await;
     assert_ne!(mark(&stranger).1, "made up");
@@ -991,7 +1003,7 @@ async fn a_sign_in_that_ended_changes_nothing() {
     let caller = crate::people::Caller::default;
     assert_eq!(people.own_page(&actor).expect_err("ended"), ended);
     assert_eq!(
-        people.prove(&actor, Some(instance.next_code())).await,
+        people.prove(&actor, Some(instance.next_code()), None).await,
         Err(ended.clone())
     );
     assert_eq!(

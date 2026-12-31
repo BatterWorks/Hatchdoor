@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::people::{AuthenticatorResponse, RequestCaller, done, no_store, refusal, unreadable};
 use crate::app_state::AppState;
+use crate::arrival::Arrival;
 use crate::people::{Actor, NewPassword, OwnPage};
 
 #[derive(Serialize)]
@@ -62,13 +63,15 @@ pub struct ProofRequest {
 pub async fn prove_handler(
     State(state): State<AppState>,
     Extension(actor): Extension<Actor>,
+    arrival: Arrival,
     request: Result<Json<ProofRequest>, JsonRejection>,
 ) -> Response {
     let Json(request) = match request {
         Ok(request) => request,
         Err(rejection) => return unreadable(&rejection),
     };
-    done(state.people.prove(&actor, request.proof).await)
+    let proved = state.people.prove(&actor, request.proof, arrival.address);
+    done(proved.await)
 }
 
 const fn yes() -> bool {
@@ -95,7 +98,8 @@ pub async fn change_password_handler(
         Ok(request) => request,
         Err(rejection) => return unreadable(&rejection),
     };
-    if let Err(refused) = state.people.prove(&actor, request.proof).await {
+    let proved = state.people.prove(&actor, request.proof, caller.address);
+    if let Err(refused) = proved.await {
         return refusal(refused);
     }
     let given = NewPassword {
@@ -139,7 +143,8 @@ pub async fn replace_authenticator_handler(
         Ok(request) => request,
         Err(rejection) => return unreadable(&rejection),
     };
-    if let Err(refused) = state.people.prove(&actor, request.proof).await {
+    let proved = state.people.prove(&actor, request.proof, caller.address);
+    if let Err(refused) = proved.await {
         return refusal(refused);
     }
     let replaced = state.people.replace_authenticator(
@@ -169,7 +174,8 @@ pub async fn end_sign_in_handler(
         Ok(request) => request,
         Err(rejection) => return unreadable(&rejection),
     };
-    if let Err(refused) = state.people.prove(&actor, request.proof).await {
+    let proved = state.people.prove(&actor, request.proof, caller.address);
+    if let Err(refused) = proved.await {
         return refusal(refused);
     }
     done(state.people.end_sign_in(&actor, request.id, caller).await)
@@ -186,7 +192,8 @@ pub async fn end_other_sign_ins_handler(
         Ok(request) => request,
         Err(rejection) => return unreadable(&rejection),
     };
-    if let Err(refused) = state.people.prove(&actor, request.proof).await {
+    let proved = state.people.prove(&actor, request.proof, caller.address);
+    if let Err(refused) = proved.await {
         return refusal(refused);
     }
     done(state.people.end_other_sign_ins(&actor, caller).await)

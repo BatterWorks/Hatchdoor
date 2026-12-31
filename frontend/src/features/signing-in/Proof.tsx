@@ -3,28 +3,35 @@ import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { SettingsModal } from "../settings";
 import { DigitsField } from "./AccessBox";
-import { ErrorLine } from "./ErrorLine";
+import { ErrorLine, SlowedLine } from "./ErrorLine";
 import { prove, say, type OwnPage } from "./ownPage";
 import type { Refusal } from "./signInApi";
 import { useProof, type Proof } from "./useProof";
+import { sendLabel } from "./useSlowed";
 import { useStillHere } from "./useStillHere";
 
 const LABEL = "The code from your phone";
 
+/** The field while the proof is needed, and that the form has to wait. */
 export function ProofField({ proof }: { proof: Proof }) {
-  return proof.needed ? (
-    <div className="proof-field">
-      <DigitsField
-        label={LABEL}
-        value={proof.digits}
-        onChange={proof.setDigits}
-        inputRef={proof.field}
-        error={proof.error}
-        hint="Then not again for 15 minutes."
-        look="settings"
-      />
-    </div>
-  ) : null;
+  return (
+    <>
+      {proof.needed ? (
+        <div className="proof-field">
+          <DigitsField
+            label={LABEL}
+            value={proof.digits}
+            onChange={proof.setDigits}
+            inputRef={proof.field}
+            error={proof.error}
+            hint="Then not again for 15 minutes."
+            look="settings"
+          />
+        </div>
+      ) : null}
+      <SlowedLine slowed={proof.slowed} />
+    </>
+  );
 }
 
 /** A question with a sensitive change behind its button, in a dialog. */
@@ -118,9 +125,9 @@ export function ProvedDialog({
           <button
             type="submit"
             className={`settings-btn settings-btn-${isDanger ? "danger" : "hot"}`}
-            disabled={busy}
+            disabled={busy || proof.slowed.wait > 0}
           >
-            {action}
+            {sendLabel(proof.slowed.wait, action)}
           </button>
         </div>
       </form>
@@ -142,7 +149,7 @@ export function ProofDialog({
   const [busy, setBusy] = useState(false);
 
   const give = async (digits: string) => {
-    if (busy) {
+    if (busy || proof.slowed.wait > 0) {
       return;
     }
     setError(null);
@@ -190,6 +197,7 @@ export function ProofDialog({
           hint="You won't be asked again for 15 minutes."
           look="settings"
         />
+        <SlowedLine slowed={proof.slowed} />
         <div className="settings-modal-actions">
           <button
             type="button"
@@ -202,9 +210,9 @@ export function ProofDialog({
           <button
             type="submit"
             className="settings-btn settings-btn-hot"
-            disabled={busy}
+            disabled={busy || proof.slowed.wait > 0}
           >
-            Go on
+            {sendLabel(proof.slowed.wait, "Go on")}
           </button>
         </div>
       </form>

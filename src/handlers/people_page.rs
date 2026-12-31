@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use super::people::{RequestCaller, answer, done, no_store, refusal, unreadable};
 use super::spa::public_url;
 use crate::app_state::AppState;
+use crate::arrival::Arrival;
 use crate::auth::presented_device_marks;
 use crate::people::Refused;
 use crate::people::{Actor, Joining, OneTimeLink, Resetting};
@@ -242,13 +243,14 @@ pub struct LinkCheckRequest {
 /// using it up. The code comes in the body, as for a setup link.
 pub async fn check_invite_handler(
     State(state): State<AppState>,
+    arrival: Arrival,
     request: Result<Json<LinkCheckRequest>, JsonRejection>,
 ) -> Response {
     let Json(request) = match request {
         Ok(request) => request,
         Err(rejection) => return unreadable(&rejection),
     };
-    match state.people.check_invite(&request.code) {
+    match state.people.check_invite(&request.code, arrival.address) {
         Ok(invited) => no_store(Json(invited).into_response()),
         Err(refused) => refusal(refused),
     }
@@ -299,24 +301,27 @@ pub async fn join_handler(
         Ok(request) => request,
         Err(rejection) => return unreadable(&rejection),
     };
+    let https = caller.https;
     let made = state
         .people
         .join(request.code, request.chosen.into(), caller)
         .await;
-    answer(&state.people, made)
+    answer(&state.people, https, made)
 }
 
 /// `POST /api/v1/reset/check`: whom a reset link is for and what it asks first,
 /// without using it up.
 pub async fn check_reset_handler(
     State(state): State<AppState>,
+    arrival: Arrival,
     request: Result<Json<LinkCheckRequest>, JsonRejection>,
 ) -> Response {
     let Json(request) = match request {
         Ok(request) => request,
         Err(rejection) => return unreadable(&rejection),
     };
-    match state.people.check_reset(request.code).await {
+    let checked = state.people.check_reset(request.code, arrival.address);
+    match checked.await {
         Ok(person) => no_store(Json(person).into_response()),
         Err(refused) => refusal(refused),
     }
@@ -339,6 +344,7 @@ struct ResetProofResponse {
 /// link asks one, before the new password.
 pub async fn prove_for_reset_handler(
     State(state): State<AppState>,
+    arrival: Arrival,
     request: Result<Json<ResetProofRequest>, JsonRejection>,
 ) -> Response {
     let Json(request) = match request {
@@ -347,7 +353,7 @@ pub async fn prove_for_reset_handler(
     };
     let proved = state
         .people
-        .prove_for_reset(request.code, request.authenticator_code)
+        .prove_for_reset(request.code, request.authenticator_code, arrival.address)
         .await;
     match proved {
         Ok(proof) => no_store(Json(ResetProofResponse { proof }).into_response()),
@@ -382,6 +388,7 @@ pub async fn finish_reset_handler(
         proof: request.proof,
         chosen: request.chosen.into(),
     };
+    let https = caller.https;
     let made = state.people.finish_reset(request.code, given, caller).await;
-    answer(&state.people, made)
+    answer(&state.people, https, made)
 }

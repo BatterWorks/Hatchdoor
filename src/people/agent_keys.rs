@@ -222,8 +222,17 @@ pub struct NoticedKey {
 
 impl PeopleAccess {
     /// The agent that presented `secret`, while its key works. That counts as a
-    /// use of the key.
-    pub fn agent_behind(&self, secret: &str) -> Option<Agent> {
+    /// use of the key. Any other secret is a wrong guess from `address`.
+    pub fn agent_behind(&self, secret: &str, address: Option<IpAddr>) -> Result<Agent, Refused> {
+        if let Some(agent) = self.agent_of_secret(secret) {
+            return Ok(agent);
+        }
+        let guesses = &self.inner.wrong_guesses;
+        guesses.wrong_secret(Wrong::AgentKey, address, secret)?;
+        Err(Refused::NoSuchKey)
+    }
+
+    fn agent_of_secret(&self, secret: &str) -> Option<Agent> {
         let fingerprint = fingerprint::of_code(secret);
         let now = self.inner.clock.now();
         let mut on_file = self.on_file();
@@ -312,7 +321,7 @@ impl PeopleAccess {
             let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
             records.accept_admin_key(&by, &key, self.inner.clock.now())?;
         }
-        self.prove_by(&by, proof).await?;
+        self.prove_by(&by, proof, caller.address).await?;
         self.change_keys(by, caller, move |records, act| {
             records.proved_by(act.by, act.now)?;
             records.may_change_keys_of(act, &key.person_id)?;
@@ -366,7 +375,7 @@ impl PeopleAccess {
             key.gives_more_than(before)
         };
         if gives_more {
-            self.prove_by(&by, proof).await?;
+            self.prove_by(&by, proof, caller.address).await?;
         }
         self.change_keys(by, caller, move |records, act| {
             records.may_change_keys_of(act, &person_id)?;

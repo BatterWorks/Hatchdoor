@@ -12,6 +12,8 @@ Find what you are seeing in the list below and jump to its section. Each section
 - The browser asks for a sign-in name and a password, and yours don't work: [[#You cannot sign in]]
 - You forgot your password or lost the phone with your codes: [[How to get back in when you are locked out]]
 - The browser says "Nobody can sign in right now": [[#Nobody can sign in right now]]
+- The browser says "Too many wrong tries": [[#Too many wrong tries]]
+- The browser says "Hatchdoor won't sign you in here", or your agent is told that Hatchdoor needs HTTPS: [[#Hatchdoor won't sign you in here]]
 - The browser says "Sign-in may be required": [[#Sign-in may be required]]
 - Your agent cannot connect, or gets "not found", "unauthorized" or "forbidden": [[#An agent can't connect over MCP]]
 - Your agent cannot download or upload a file: [[#An agent can't download or upload a file]]
@@ -35,6 +37,8 @@ The log says why it stopped. Read its last lines with `docker compose logs`.
 
 If the log says `could not write` or `Permission denied` about a file in `/data/state`, Hatchdoor's user `65532` cannot write to its state folder. Give it that folder, as step 3 of [[Install Hatchdoor with Docker Compose]] shows.
 
+
+If the log names `HATCHDOOR_TRUSTED_PROXY` or `HATCHDOOR_HTTPS_ONLY`, that line in `.env` cannot be used. The first takes one IP address or one range, such as `172.18.0.0/16`, and no host name. The second takes `true` or `false`.
 
 If the log names `HATCHDOOR_SEARCH_MODEL_URL` or `HATCHDOOR_SEARCH_MODEL_NAME`, the external search model settings in `.env` cannot be used: one is set without the other, the address does not start with `http://` or `https://`, or it carries a user name and password. The message says which. Fix the line it names, or remove both to use the built-in search model. See [[Settings and environment variables reference#External search model (environment-only)]].
 
@@ -92,6 +96,23 @@ Hatchdoor could not read the files that say who can sign in, `people.json` and `
 
 The log has a line that starts `Nobody can sign in:` and names the file and what is wrong with it. Fix: stop Hatchdoor, put that file back from a backup of the state folder, and start it again. An older copy also brings back the passwords and people of that day: [[How to get back in when you are locked out#A damaged file stops everyone]] says what to check afterwards.
 
+## Too many wrong tries
+
+There were ten wrong passwords, codes, links or agent keys from your address within half an hour, or somebody is guessing at your sign-in name from many places. Wait until the button counts down, at most 30 seconds, and try again. The wait goes away by itself. If it keeps coming back on a new device while you type everything right, somebody keeps guessing at your name: use a browser you signed in with before, or ask an admin for a [[How to get back in when you are locked out|reset link]]. [[The security model#Wrong guesses]] has the whole rule.
+
+If you did not make those mistakes, somebody or something at the same address did. An old agent key in a script counts once and is not the cause. Behind a proxy that Hatchdoor does not know, everybody has the same address: [[Install Hatchdoor with Docker Compose#Behind a reverse proxy|name the proxy]], and each visitor gets a count of their own. The log has [[The security model#Security lines in the log|a line for each wrong guess]], with its address.
+
+## Hatchdoor won't sign you in here
+
+You reached Hatchdoor over plain HTTP, from outside its home network or while "HTTPS only" is on. Anybody between you and the server could read your password, so Hatchdoor asks for none. An agent gets `403` and "This Hatchdoor needs HTTPS".
+
+- If you have an address that starts with `https://`, use that one.
+- If you run the server, put HTTPS in front of it: [[Install Hatchdoor with Docker Compose#Behind a reverse proxy]]. Over a VPN such as Tailscale, plain HTTP works too, unless "HTTPS only" is on.
+- If you did use `https://`, Hatchdoor does not know about it. Set `HATCHDOOR_TRUSTED_PROXY` to the address of your proxy, and check that the proxy sends `X-Forwarded-Proto`.
+- If you are at home, either "HTTPS only" is on (`HATCHDOOR_HTTPS_ONLY`), or your network uses addresses that are not [[The security model#Where a visitor comes from|home addresses]].
+
+The log has a line with `event=plain_http_refused` and the address that Hatchdoor saw.
+
 ## Sign-in may be required
 
 Something in front of Hatchdoor refused the browser's request, and it was not Hatchdoor. It is usually a sign-in proxy such as Cloudflare Access whose session has ended. Hatchdoor already sent the browser to that proxy once to sign in again, and the proxy still refused.
@@ -108,6 +129,8 @@ First check that agent access is on in **Settings** → **Agent access (MCP)**, 
 - **`404 Not Found` whose body reads `Not Found: Session not found`**: MCP is on and the client got in, but the session it is quoting doesn't exist. Either it was never issued, it was issued before Hatchdoor last restarted, or it closed after five minutes with no request. The remedy belongs to the client: it has to run `initialize` again and use the session that comes back. If the agent connects through `mcp-remote` and, after a pause, only some of the calls it sends together fail this way, update `mcp-remote` to 0.20.1 or later. Older versions repeat only the first call after a session closes. If you cannot update, add `--keep-alive` to its arguments, which stops the session from going quiet. The calls that failed never ran, so it is safe to send them again.
 - **`400 Bad Request`, "Bad Request: Session ID is required"**: the client sent an ordinary call with no session. The remedy is the one above: run `initialize` again.
 - **`401`, JSON-RPC error `-32001`, "Missing or unknown agent key"**: the client sends no `Authorization: Bearer <key>` header, or the key in it does not work. Look at **Settings** → **Your sign-in and agent keys** → **Agent keys**. A key that is not in the list was cancelled, and one marked as ended is past its end date. Make a new key and paste it into the client, since Hatchdoor cannot show an old one again. The MCP password of Hatchdoor 2.x is refused the same way.
+- **`429`, "Unknown agent key, after too many wrong tries from this address"**: something at the agent's address sent ten different wrong agent keys, links, passwords or codes within half an hour, and this key is wrong too. A key that works never waits. Fix the key first, as above.
+- **`403`, "This Hatchdoor needs HTTPS from outside its home network" or "from everywhere"**: the agent uses an `http://` address. See [[#Hatchdoor won't sign you in here]].
 - **A write tool, such as `create_note`, returns "MCP write tools are disabled by HATCHDOOR_MCP_WRITE_ENABLED"**: MCP is connected and reading fine, but **Let assistants change notes** is off, so every key only reads. An admin turns it on in **Agent access (MCP)**.
 - **`vault_access_too_low`, "This agent key has read, and that needs read and write"**: the key's level is too low for what the agent tried. Raise it under **Agent keys** on your own page. When the message says that its person has only read, the Vault is shared with you to read, and its owner decides. When it needs manage and its person does not own the Vault, ask the owner or an admin. When it needs admin, only an admin key does it.
 - **`vault_not_found` for a Vault you know**: the key does not reach it. You picked other Vaults for that key, or the Vault is no longer shared with you.
@@ -334,7 +357,7 @@ If a table looks out of date right after you edit another note, the Vault's inde
 
 Hatchdoor refuses to be shown inside a frame on another page, such as a dashboard tile (Homarr, Heimdall), a Home Assistant iframe panel or a web page of your own. The browser shows an empty box or a message such as "refused to connect" in its place. This is on purpose, and there is no setting to turn it off.
 
-The reason is a trick called clickjacking. A malicious page can load your Hatchdoor in an invisible frame and line up its buttons under something you think you are clicking, so you change or delete notes without seeing it. Your browser is signed in, so the clicks would count as yours. Every answer Hatchdoor sends now carries `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`, which tell the browser never to draw it inside another page.
+The reason is a trick called clickjacking. A malicious page can load your Hatchdoor in an invisible frame and line up its buttons under something you think you are clicking, so you change or delete notes without seeing it. Your browser is signed in, so the clicks would count as yours. Every answer Hatchdoor sends now carries `X-Frame-Options: DENY` and a `Content-Security-Policy` with `frame-ancestors 'none'`, which tell the browser never to draw it inside another page.
 
 Fix: open Hatchdoor in its own tab or window, or make the dashboard tile a link instead of an embedded frame. On a phone or tablet, installing it as an app from the browser menu gives it its own window.
 

@@ -7,7 +7,8 @@
 //! clock and nothing else.
 //!
 //! What does not read it, so a test cannot move it: waits and rate limits,
-//! which run on `std::time::Instant` or Tokio's timer; the managed-Git poll
+//! which run on `std::time::Instant` or Tokio's timer, but for the wait after
+//! wrong guesses, which does read it; the managed-Git poll
 //! countdown, which reads the system clock (`git/managed_task.rs`); and the
 //! dates of notes and files with what counts from them, a saved query's
 //! `today()` and the statistics' months.

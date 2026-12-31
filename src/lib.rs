@@ -1,11 +1,13 @@
 pub mod api_types;
 pub mod app_state;
+pub mod arrival;
 pub mod auth;
 pub mod cache;
 pub mod chunk;
 pub mod clock;
 pub mod config;
 pub mod docs_bundle;
+mod door;
 pub mod embed;
 pub mod eval;
 pub mod folder_listing;

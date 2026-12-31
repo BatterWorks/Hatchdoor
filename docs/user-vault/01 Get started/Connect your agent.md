@@ -50,7 +50,7 @@ Authorization: Bearer <your-agent-key>
 ```
 
 > [!warning]
-> Do not expose Hatchdoor directly to the public internet just to reach MCP. Keep it on a trusted network or place it behind an authenticated, encrypted access layer.
+> Hatchdoor refuses an agent that comes from outside your home network over plain HTTP, because its key could be read on the way. Keep the agent on your network or a VPN, or give Hatchdoor an `https://` address first: [[Install Hatchdoor with Docker Compose#Behind a reverse proxy]].
 
 Agents download and upload files through short-lived links that carry the server's address. If an agent reaches Hatchdoor through such a layer, such as a proxy that adds HTTPS, the links use the address the proxy reports in its `Forwarded` header, or its `X-Forwarded-Proto` and `X-Forwarded-Host` headers. If the proxy sends none of them, or serves Hatchdoor under a path, fill in **Public address** in **Agent access (MCP)** with the address the agent uses, for example `https://notes.example.com`. When set, it always wins.
 

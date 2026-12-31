@@ -13,7 +13,7 @@ pub(crate) mod people;
 mod people_page;
 mod removed_vaults;
 mod settings;
-mod spa;
+pub(crate) mod spa;
 mod transfer;
 pub(crate) mod vault_collection_reads;
 pub(crate) mod vault_content;

@@ -23,6 +23,7 @@ import {
   RIGHT_CODE,
   RIGHT_PASSWORD,
   stopTheClock,
+  TOO_MANY_TRIES,
 } from "../../test/ownPageServer";
 import { lastSignedInAs, readSession } from "./signInApi";
 import { YourSignIn } from "./YourSignIn";
@@ -294,6 +295,44 @@ describe("how you sign in", () => {
       },
     ]);
     expect(screen.getByTestId("address")).toHaveTextContent("open=sign-in");
+  });
+
+  it("waits after too many wrong tries, with the code still asked for", async () => {
+    const server = fakeOwnPage();
+    server.slowedFor = 30;
+    await openPassword();
+    type("Current password", "not it at all");
+    type("New password", "a few words in a row");
+    type(CODE, RIGHT_CODE);
+    press("Change password");
+    expect(await screen.findByText(TOO_MANY_TRIES)).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Try again in 30 s" }),
+    ).toBeDisabled();
+    expect(screen.getByLabelText(CODE)).toHaveValue("");
+    expect(screen.getByLabelText("New password")).toHaveValue(
+      "a few words in a row",
+    );
+    vi.setSystemTime(new Date("2026-12-30T10:00:31Z"));
+    expect(
+      await screen.findByRole("button", { name: "Change password" }),
+    ).toBeEnabled();
+    expect(screen.queryByText(TOO_MANY_TRIES)).toBeNull();
+  });
+
+  it("waits in a dialog as well", async () => {
+    const server = fakeOwnPage();
+    server.slowedFor = 12;
+    show("?page=you&open=devices");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Sign out Chrome on Windows" }),
+    );
+    type(CODE, RIGHT_CODE);
+    press("Sign it out");
+    expect(await screen.findByText(TOO_MANY_TRIES)).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Try again in 12 s" }),
+    ).toBeDisabled();
   });
 
   it("leaves the other devices signed in when that is unticked", async () => {

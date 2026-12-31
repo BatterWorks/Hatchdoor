@@ -13,7 +13,7 @@ You forgot your password, lost the phone with your codes, or both. Hatchdoor has
 | Both | [[#You lost both\|They remove your code and make a reset link]] | [[#There is no admin to ask\|The command on the server]] |
 | "Nobody can sign in right now" | Nobody can | [[#A damaged file stops everyone\|A backup]] |
 
-If you have both and the sign-in page refuses them, [[How to troubleshoot common problems#You cannot sign in]] says what each message means. If you still have the phone and only bought a new one, you are not locked out: [[Browse and review through the Web UI#Manage your own sign-in|move your codes]] yourself.
+If you have both and the sign-in page refuses them, [[How to troubleshoot common problems#You cannot sign in]] says what each message means. "Too many wrong tries" is no lock: wait until the button counts down and try again. [[How to troubleshoot common problems#Too many wrong tries]] says what to do when it keeps coming back. If you still have the phone and only bought a new one, you are not locked out: [[Browse and review through the Web UI#Manage your own sign-in|move your codes]] yourself.
 
 ## You forgot your password
 

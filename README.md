@@ -400,12 +400,15 @@ that process, and shows as **Set in .env** in Settings until the pin is
 removed and the container restarts. Vault definitions themselves are managed
 per Vault through Settings, the HTTP API, or MCP, not through `.env`.
 
-Two defaults worth knowing before you deploy:
+Three defaults worth knowing before you deploy:
 
 - The web app and the HTTP API need a sign-in, also from the server's own
   computer. Until somebody has finished the setup, the app shows a page that
   says it isn't set up yet. The manual and the health checks are open, and
   agents use an agent key each. No variable holds a sign-in password.
+- Plain HTTP works at home and over a VPN, and is refused from anywhere else.
+  To reach Hatchdoor from the internet, put a reverse proxy or tunnel that adds
+  HTTPS in front, and name its address in `HATCHDOOR_TRUSTED_PROXY`.
 - `HATCHDOOR_DEMO_MODE=true` runs a read-only, unauthenticated instance for
   public browsing. It has no rate limiting of its own (search embeds every
   query, note downloads bundle attachments in memory), so put a
@@ -557,7 +560,7 @@ reference](https://docs-hatchdoor.battercloud.cc/v/bef3df28-8c2e-4722-89ad-bd4d0
 - Review Docker volume paths before starting the container.
 - Hatchdoor can't be embedded in another page, such as a dashboard tile or a
   Home Assistant iframe panel. Every response carries `X-Frame-Options: DENY`
-  and `Content-Security-Policy: frame-ancestors 'none'`, so a malicious page
+  and a `Content-Security-Policy` with `frame-ancestors 'none'`, so a malicious page
   cannot load it in a hidden frame and trick you into clicking its buttons
   (clickjacking). Open it in its own tab instead.
 

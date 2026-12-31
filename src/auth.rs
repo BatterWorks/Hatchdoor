@@ -13,7 +13,8 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
 use crate::api_types::ErrorResponse;
-use crate::people::{Actor, Agent, NewSignIn, PeopleAccess, VaultAccess};
+use crate::arrival::Arrival;
+use crate::people::{Actor, Agent, NewSignIn, PeopleAccess, Refused, VaultAccess};
 
 #[cfg(test)]
 thread_local! {
@@ -74,23 +75,40 @@ pub(crate) fn presented_bearer(headers: &HeaderMap) -> Option<&str> {
 }
 
 /// The start of the name of the cookie a sign-in lives in; the instance's own
-/// mark follows. A sign-in made over HTTPS will get another name (ADR-58
-/// decision 10), once Hatchdoor can tell that it was.
+/// mark follows.
 const SIGN_IN_COOKIE: &str = "hatchdoor_sign_in";
 
-fn sign_in_cookie_name(people: &PeopleAccess) -> Option<String> {
-    Some(format!("{SIGN_IN_COOKIE}_{}", people.cookie_mark()?))
+/// The name of a cookie of this instance. One given over HTTPS has another
+/// (ADR-58 decision 10): browsers take a cookie called `__Host-` only over
+/// HTTPS and from the host itself, so nobody on the network and no other site
+/// of the same domain can put their own in its place.
+fn cookie_name(people: &PeopleAccess, kind: &str, https: bool) -> Option<String> {
+    let secure = if https { "__Host-" } else { "" };
+    Some(format!("{secure}{kind}_{}", people.cookie_mark()?))
 }
 
 /// The codes in a request's sign-in cookies. Usually one: a browser can hold
-/// an older one of the same name beside it.
+/// an older one of the same name beside it. Over HTTPS only the one given
+/// over HTTPS counts: the other has crossed a network where anybody can read
+/// it.
 pub(crate) fn presented_sign_ins<'a>(
     people: &PeopleAccess,
+    https: bool,
     headers: &'a HeaderMap,
 ) -> Vec<&'a str> {
-    sign_in_cookie_name(people)
+    cookie_name(people, SIGN_IN_COOKIE, https)
         .map(|name| cookies_named(&name, headers))
         .unwrap_or_default()
+}
+
+/// Every sign-in a browser sends, also one that does not count here: someone
+/// signing out means all of them.
+pub(crate) fn all_presented_sign_ins(people: &PeopleAccess, headers: &HeaderMap) -> Vec<String> {
+    [true, false]
+        .into_iter()
+        .flat_map(|https| presented_sign_ins(people, https, headers))
+        .map(str::to_string)
+        .collect()
 }
 
 /// Read as bytes: another app at the same host name can have set a cookie
@@ -119,12 +137,16 @@ const UNATTENDED_HEADER: &str = "x-hatchdoor-unattended";
 /// A page left open goes on asking whenever a Vault changes, and opens its
 /// event stream again by itself. Neither is a use, or a forgotten tab would
 /// keep a sign-in going that ends after a day without one.
-pub(crate) fn actor_of(people: &PeopleAccess, headers: &HeaderMap) -> Option<Actor> {
+pub(crate) fn actor_of(
+    people: &PeopleAccess,
+    arrival: &Arrival,
+    headers: &HeaderMap,
+) -> Option<Actor> {
     let event_stream = headers
         .get(header::ACCEPT)
         .is_some_and(|accept| accept.as_bytes() == b"text/event-stream");
     let in_use = !event_stream && !headers.contains_key(UNATTENDED_HEADER);
-    people.actor(&presented_sign_ins(people, headers), in_use)
+    people.actor(&presented_sign_ins(people, arrival.https, headers), in_use)
 }
 
 /// The web app names the person its page is for with this header, by id.
@@ -133,8 +155,10 @@ const PERSON_HEADER: &str = "x-hatchdoor-person";
 /// [`actor_of`], for a route that reads or changes anything. A page left open
 /// while somebody else signed in to the browser is refused, or what the first
 /// person typed there would be saved as the other's (#1062).
-fn expected_actor(people: &PeopleAccess, headers: &HeaderMap) -> Option<Actor> {
-    let actor = actor_of(people, headers)?;
+fn expected_actor(people: &PeopleAccess, request: &Request) -> Option<Actor> {
+    let headers = request.headers();
+    let arrival = Arrival::read(request.extensions(), headers);
+    let actor = actor_of(people, &arrival, headers)?;
     headers
         .get(PERSON_HEADER)
         .is_none_or(|id| id.as_bytes() == actor.person().id.as_bytes())
@@ -144,25 +168,39 @@ fn expected_actor(people: &PeopleAccess, headers: &HeaderMap) -> Option<Actor> {
 /// The `Set-Cookie` that signs a browser in. The page's scripts cannot read
 /// it, and another site's page cannot send it along with a change. A sign-in
 /// that is not kept goes when the browser closes.
-pub(crate) fn sign_in_cookie(people: &PeopleAccess, sign_in: &NewSignIn) -> Option<HeaderValue> {
+pub(crate) fn sign_in_cookie(
+    people: &PeopleAccess,
+    https: bool,
+    sign_in: &NewSignIn,
+) -> Option<HeaderValue> {
     let lasts = if sign_in.keep {
         format!("; Max-Age={}", crate::people::LONGEST_SIGN_IN.as_secs())
     } else {
         String::new()
     };
-    set_cookie(&sign_in_cookie_name(people)?, &sign_in.code, &lasts)
+    let name = cookie_name(people, SIGN_IN_COOKIE, https)?;
+    set_cookie(&name, https, &sign_in.code, &lasts)
 }
 
-fn set_cookie(name: &str, value: &str, lasts: &str) -> Option<HeaderValue> {
+fn set_cookie(name: &str, https: bool, value: &str, lasts: &str) -> Option<HeaderValue> {
+    let secure = if https { "; Secure" } else { "" };
     HeaderValue::from_str(&format!(
-        "{name}={value}; Path=/; HttpOnly; SameSite=Lax{lasts}"
+        "{name}={value}; Path=/; HttpOnly; SameSite=Lax{secure}{lasts}"
     ))
     .ok()
 }
 
-/// The `Set-Cookie` that takes the sign-in out of a browser.
-pub(crate) fn signed_out_cookie(people: &PeopleAccess) -> Option<HeaderValue> {
-    set_cookie(&sign_in_cookie_name(people)?, "", "; Max-Age=0")
+/// The `Set-Cookie`s that take the sign-in out of a browser. Over HTTPS that
+/// is the plain one too. Over plain HTTP no browser lets go of the other.
+pub(crate) fn signed_out_cookies(people: &PeopleAccess, https: bool) -> Vec<HeaderValue> {
+    let kinds: &[bool] = if https { &[true, false] } else { &[false] };
+    kinds
+        .iter()
+        .filter_map(|https| {
+            let name = cookie_name(people, SIGN_IN_COOKIE, *https)?;
+            set_cookie(&name, *https, "", "; Max-Age=0")
+        })
+        .collect()
 }
 
 /// The start of the name of the cookie a browser is known by after a sign-in
@@ -171,24 +209,27 @@ const DEVICE_COOKIE: &str = "hatchdoor_device";
 /// The longest a browser keeps a cookie. Each sign-in starts it again.
 const DEVICE_COOKIE_LASTS: u64 = 400 * 24 * 60 * 60;
 
-fn device_cookie_name(people: &PeopleAccess) -> Option<String> {
-    Some(format!("{DEVICE_COOKIE}_{}", people.cookie_mark()?))
-}
-
+/// The marks a browser is known by. One it got at home over plain HTTP still
+/// tells who it is over HTTPS.
 pub(crate) fn presented_device_marks(people: &PeopleAccess, headers: &HeaderMap) -> Vec<String> {
-    device_cookie_name(people)
-        .map(|name| cookies_named(&name, headers))
-        .unwrap_or_default()
+    [true, false]
         .into_iter()
+        .filter_map(|https| cookie_name(people, DEVICE_COOKIE, https))
+        .flat_map(|name| cookies_named(&name, headers))
         .map(str::to_string)
         .collect()
 }
 
 /// The `Set-Cookie` that marks the browser someone signed in from, so that
 /// they hear of one they never used before.
-pub(crate) fn device_cookie(people: &PeopleAccess, sign_in: &NewSignIn) -> Option<HeaderValue> {
+pub(crate) fn device_cookie(
+    people: &PeopleAccess,
+    https: bool,
+    sign_in: &NewSignIn,
+) -> Option<HeaderValue> {
     set_cookie(
-        &device_cookie_name(people)?,
+        &cookie_name(people, DEVICE_COOKIE, https)?,
+        https,
         &sign_in.device_mark,
         &format!("; Max-Age={DEVICE_COOKIE_LASTS}"),
     )
@@ -237,7 +278,7 @@ pub(crate) async fn require_sign_in(
     mut request: Request,
     next: Next,
 ) -> Response {
-    match expected_actor(&people, request.headers()) {
+    match expected_actor(&people, &request) {
         Some(actor) => {
             admit(&people, actor, &mut request);
             next.run(request).await
@@ -271,21 +312,31 @@ pub(crate) struct SignInOrAgentKey {
     pub(crate) runtime_config: crate::runtime_config::RuntimeConfig,
 }
 
-/// The agent whose key a request carries, with the settings that admit it.
-/// `None` while MCP is off: no key works then, on any route.
+/// The agent whose key a request carries, with the settings that admit it, or
+/// the refusal. While MCP is off no key works, on any route, and none is
+/// looked at.
 fn agent_of(
     people: &PeopleAccess,
     runtime_config: &crate::runtime_config::RuntimeConfig,
-    headers: &HeaderMap,
-) -> Option<(Agent, crate::mcp::McpConfig)> {
+    request: &Request,
+) -> Result<(Agent, crate::mcp::McpConfig), Box<Response>> {
+    let headers = request.headers();
     // A malformed runtime configuration must never turn a security gate into
     // an open route.
-    let mcp = crate::mcp::McpConfig::from_snapshot(&runtime_config.snapshot()).ok()?;
-    if !mcp.enabled {
-        return None;
+    let mcp = crate::mcp::McpConfig::from_snapshot(&runtime_config.snapshot())
+        .ok()
+        .filter(|mcp| mcp.enabled);
+    let (Some(mcp), Some(secret)) = (mcp, presented_bearer(headers)) else {
+        return Err(Box::new(unauthorized()));
+    };
+    let address = Arrival::read(request.extensions(), headers).address;
+    match people.agent_behind(secret, address) {
+        Ok(agent) => Ok((agent, mcp)),
+        Err(slowed @ Refused::TooManyTries(_)) => {
+            Err(Box::new(crate::handlers::people::refusal(slowed)))
+        }
+        Err(_) => Err(Box::new(unauthorized())),
     }
-    let agent = people.agent_behind(presented_bearer(headers)?)?;
-    Some((agent, mcp))
 }
 
 /// Middleware for the upload route: a sign-in or an agent key.
@@ -298,22 +349,18 @@ pub(crate) async fn require_sign_in_or_agent_key(
     mut request: Request,
     next: Next,
 ) -> Response {
-    if let Some(actor) = expected_actor(&accepted.people, request.headers()) {
+    if let Some(actor) = expected_actor(&accepted.people, &request) {
         admit(&accepted.people, actor, &mut request);
         return next.run(request).await;
     }
-    match agent_of(
-        &accepted.people,
-        &accepted.runtime_config,
-        request.headers(),
-    ) {
-        Some((agent, mcp)) if mcp.write_enabled => {
+    match agent_of(&accepted.people, &accepted.runtime_config, &request) {
+        Ok((agent, mcp)) if mcp.write_enabled => {
             let access = accepted.people.vaults_of_agent(&agent, true);
             request.extensions_mut().insert(access);
             next.run(request).await
         }
-        Some(_) => forbidden(),
-        None => unauthorized(),
+        Ok(_) => forbidden(),
+        Err(refusal) => *refusal,
     }
 }
 
@@ -361,14 +408,14 @@ pub(crate) async fn require_sign_in_or_reading_key(
     mut request: Request,
     next: Next,
 ) -> Response {
-    if let Some(actor) = expected_actor(&readers.people, request.headers()) {
+    if let Some(actor) = expected_actor(&readers.people, &request) {
         admit(&readers.people, actor, &mut request);
         return next.run(request).await;
     }
 
-    let Some((agent, mcp)) = agent_of(&readers.people, &readers.runtime_config, request.headers())
-    else {
-        return unauthorized();
+    let (agent, mcp) = match agent_of(&readers.people, &readers.runtime_config, &request) {
+        Ok(admitted) => admitted,
+        Err(refusal) => return *refusal,
     };
 
     let access = readers.people.vaults_of_agent(&agent, mcp.write_enabled);

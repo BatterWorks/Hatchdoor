@@ -182,9 +182,10 @@ pub(crate) fn charge(
 }
 
 /// The `Retry-After` value for a rejection duration, in whole seconds (at
-/// least 1).
+/// least 1). Rounded up: a try sent at the end of them is not early.
 pub(crate) fn retry_after_seconds(retry_in: Duration) -> u64 {
-    retry_in.as_secs().max(1)
+    let seconds = retry_in.as_secs() + u64::from(retry_in.subsec_nanos() > 0);
+    seconds.max(1)
 }
 
 /// Shared state behind one `/mcp` transport instance: the per-key rolling
@@ -805,6 +806,7 @@ mod tests {
     fn retry_after_values_are_whole_seconds_at_least_one() {
         assert_eq!(retry_after_seconds(Duration::from_millis(250)), 1);
         assert_eq!(retry_after_seconds(Duration::from_secs(37)), 37);
+        assert_eq!(retry_after_seconds(Duration::from_millis(29_001)), 30);
         assert_eq!(retry_after_seconds(Duration::ZERO), 1);
     }
 }

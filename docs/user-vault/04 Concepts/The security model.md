@@ -4,7 +4,7 @@ tags: [type/explanation, topic/security]
 
 # The security model
 
-People sign in with a name, a password and a code from their phone, each agent uses a key that its person made for it, and each Git-backed Vault may hold a token Hatchdoor uses to reach its remote. Give an agent a key of its own, let it change notes only when you need that, and never put Hatchdoor directly on the internet.
+People sign in with a name, a password and a code from their phone, each agent uses a key that its person made for it, and each Git-backed Vault may hold a token Hatchdoor uses to reach its remote. Give an agent a key of its own, let it change notes only when you need that, and put HTTPS in front of Hatchdoor before you reach it from the internet.
 
 The rest of this page is the detail. Hatchdoor has three separate kinds of secret. Each protects a different boundary, and none stands in for another.
 
@@ -76,17 +76,37 @@ A password has at least 8 characters, and would need 15 for a person who has no 
 
 ### What a sign-in is
 
-After a correct name, password and code the browser gets a cookie holding a long random code. The cookie is `HttpOnly`, so no script on a page can read it, and `SameSite=Lax`, so a browser does not send it along with a change another website asks for. The code is never part of an address, so it cannot leak through browser history, a shared link or a proxy's log.
+After a correct name, password and code the browser gets a cookie holding a long random code. The cookie is `HttpOnly`, so no script on a page can read it, and `SameSite=Lax`, so a browser does not send it along with a change another website asks for. The code is never part of an address, so it cannot leak through browser history, a shared link or a proxy's log. A cookie from a sign-in over HTTPS is also marked `Secure`, so the browser never sends it over plain HTTP. On a plain home address that mark is not possible, so somebody who can listen on your home network can copy the cookie. HTTPS at home closes that too.
 
 A sign-in ends when you choose **Sign out** in **Settings** → **Your sign-in and agent keys**, when you sign that device out [[#Your own page|from another one]], and after 30 days at the latest. Without **Keep me signed in on this device** it also ends when the browser closes, and after a day without use. A page left open that nobody touches does not count as use. It survives a restart of the server. When it ends while you are writing, the page hides the note and asks you to sign in again. What you typed stays in that browser until you are back. Somebody else who signs in there does not get it: [[How to edit notes with the live editor]] says how that works.
 
 A wrong name, a wrong password and the name of somebody who was removed all get the same answer, and it takes about as long to give, so the sign-in page does not tell a stranger which names exist.
 
+### Wrong guesses
+
+Whoever guesses has to wait, and a wrong guess never locks a person out. After ten wrong guesses from one address within half an hour, that address waits 30 seconds after each further wrong one. The page then says "Too many wrong tries", with a countdown on the button. The wait goes away by itself.
+
+What counts is a wrong password, a wrong code from an authenticator app, an agent key that does not work and a one-time link that does not work, all in one count. A password that is right after a typing mistake costs nothing. The same dead link or the same cancelled agent key, sent again and again, counts once in half an hour, and is one line in the log each time it counts.
+
+Guessing at one person from many addresses is slowed too. After ten wrong guesses at one sign-in name within half an hour, with three or more addresses guessing, tries at that name are 30 seconds apart, wherever they come from. The answer is the same for a name that nobody here has, so the wait gives nothing away.
+
+Somebody else's guesses do not hold you up in these cases:
+
+- **A browser you signed in with before**, at a sign-in as you. It waits for its own wrong guesses only.
+- **A device you are signed in on.** It waits for the wrong codes given on it.
+- **An agent key or a one-time link that is right.** It always works at once. Both are so long that nobody gets one by guessing.
+
+One case stays hard. While many addresses keep guessing at your name, a device you never signed in on shares the turns with all of them, and may not get one for as long as that goes on. Sign in with a browser you used before, or ask an admin for a [[How to get back in when you are locked out|reset link]]: neither waits for them.
+
+Hatchdoor tells visitors apart by their address, so [[#Where a visitor comes from|name your proxy]]. Until then all its visitors share one count, and one stranger's guesses can make new devices of everybody wait.
+
+An IPv6 visitor counts by the first half of their address, because one connection owns all addresses in the second half. A restart forgets the running counts. Hatchdoor keeps the totals of each day for 30 days in `instance.json`: how many wrong guesses of each kind there were, and at which people. An older day goes at the next sign-in or restart. A sign-in name that nobody here has adds to a number, and Hatchdoor writes that name down nowhere.
+
 ### Your own page
 
 **Settings** → **Your sign-in and agent keys** shows how you sign in, the [[#Agent keys|keys of your agents]] and every device you are signed in on: what it is, its address, when it signed in and when it was last used. You can sign out any one of them, or everything except the device in front of you. A device that is signed out loses your notes at its next request. [[Browse and review through the Web UI#Manage your own sign-in]] walks through it.
 
-"At home" means that the request came from a private address, such as `192.168.1.20`. Behind a reverse proxy at home, every request arrives from the proxy, so the page says "through a proxy" and shows the proxy's address.
+"At home" means that the request came from a [[#Where a visitor comes from|home address]], such as `192.168.1.20`. Behind a reverse proxy, every request arrives from the proxy. Until you name that proxy, the page says "through a proxy" and shows the proxy's address. From then on it shows the visitor's own.
 
 **A change that somebody else could misuse asks for proof first.** Signing out another device, changing your password and moving your codes to a new phone ask for the code from your phone, in the same form. So do making an agent key and letting one do more. After that, this device can make such changes for 15 minutes without another code. Once those minutes are over, a browser you left open gives somebody your notes, and they still need your phone to change how you sign in or to let an agent in. **Sign out** on the device in front of you asks for nothing, and neither does cancelling a key: stopping something is never held up.
 
@@ -127,7 +147,7 @@ If `people.json`, `sign-ins.json`, `agent-keys.json` or `vault-access.json` is d
 
 When an agent did it, the line names the person and the key.
 
-**Sign out** on the device you are using is not in it, and neither are wrong guesses. Changes to notes are not in it either: those are in the history of a Vault with Git, with who made them (see [[How to set up a Git-backed Vault#Where each change came from]]). A Vault without Git keeps no record of who changed what.
+**Sign out** on the device you are using is not in it, and neither are wrong guesses, which are [[#Security lines in the log|lines in the log]]. Changes to notes are not in it either: those are in the history of a Vault with Git, with who made them (see [[How to set up a Git-backed Vault#Where each change came from]]). A Vault without Git keeps no record of who changed what.
 
 Hatchdoor only ever adds to the record, and writes each entry to its log as well. An entry keeps the names of that day, and stays when the person, the Vault, the group or the key it names is gone. No page in the app and no agent tool shows the record in this version. To read it, open the file on the server.
 
@@ -141,7 +161,17 @@ A web page you visit must not be able to change your notes through the browser y
 
 If a proxy in front of Hatchdoor changes the `Host` header, set Public address, or your own changes can be refused. `/mcp` keeps its own Origin check, described below.
 
-That check does not stop a website from showing Hatchdoor inside an invisible frame and lining its buttons up under something you think you are clicking (clickjacking): the clicks happen on Hatchdoor's own page. Every response therefore carries `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`, and the browser refuses to draw Hatchdoor inside any other page. A side effect is that Hatchdoor cannot be embedded in a dashboard or a Home Assistant panel; see [[How to troubleshoot common problems#Hatchdoor won't show inside another page]].
+That check does not stop a website from showing Hatchdoor inside an invisible frame and lining its buttons up under something you think you are clicking (clickjacking): the clicks happen on Hatchdoor's own page. Every response therefore tells the browser to draw Hatchdoor inside no other page. A side effect is that Hatchdoor cannot be embedded in a dashboard or a Home Assistant panel; see [[How to troubleshoot common problems#Hatchdoor won't show inside another page]].
+
+### What the browser is told
+
+Every answer carries headers that hold the browser to a few rules, on every install:
+
+- Scripts come from Hatchdoor's own address, as files, and never from inside a page. A note that smuggles in a script cannot run it. A page talks to Hatchdoor's own address only. So a note shows pictures from other websites, and no longer the pages of a PDF from one: link to that PDF instead. A demo that counts its visits adds the address of its Umami server to both.
+- No other page shows Hatchdoor in a frame.
+- The browser does not guess what kind of file it got, and tells no other website which page of Hatchdoor a link was on.
+
+With [[#HTTPS|"HTTPS only"]] on, answers over HTTPS also tell the browser to use nothing else at this address (`Strict-Transport-Security`).
 
 ### Behind a sign-in proxy
 
@@ -216,6 +246,83 @@ Links are built on **Public address** (`HATCHDOOR_PUBLIC_URL`) when it is set. O
 > [!note]
 > Your password and your agents' keys have nothing to do with each other, on purpose. A leaked key gives no access to Settings or the Web UI, and changing your password stops no agent. Give an agent a key and never your own password. An agent has no need for Settings.
 
+## Where a visitor comes from
+
+Three rules depend on the address of a visitor: the count of wrong guesses, where plain HTTP is accepted, and what your own page calls "at home". A home address is one that nobody can have on the open internet: the computer Hatchdoor runs on, the private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), addresses a device gives itself without a router (`169.254.0.0/16`), and `100.64.0.0/10`, which VPNs such as Tailscale use. For IPv6 those are `::1`, `fc00::/7` and `fe80::/10`.
+
+**Behind a proxy, name it.** A reverse proxy or a tunnel hands every request on from its own address, and says in a header who the visitor was. Anybody can write such a header, so Hatchdoor believes it from one place only: the address or range in `HATCHDOOR_TRUSTED_PROXY`. From there it reads two headers:
+
+- `X-Forwarded-For`, the visitor's address. With several in it, the last one counts: the named proxy wrote that one itself.
+- `X-Forwarded-Proto`, `http` or `https`. Without it the request counts as plain HTTP.
+
+It does not read the `Forwarded` header for this. When the named proxy does not say who the visitor was, Hatchdoor cannot see them. They count as home, and all of them share one count of wrong guesses.
+
+Without a named proxy, the address of the connection counts and those headers do nothing here. Behind a proxy at home every visitor then looks like somebody at home.
+
+### What Docker and Podman pass on
+
+A container sees the address that the container software hands on, and that is not always the visitor's. We checked these with a small server in a container, asked from the same computer and from another one:
+
+| Set-up | What Hatchdoor sees |
+| --- | --- |
+| Docker on Linux (29.10) | The visitor's address for IPv4. For the computer itself, and for every IPv6 visitor when the container has no IPv6 address, the container network's gateway, such as `172.18.0.1`. |
+| Docker on Linux, rootless (29.10, with slirp4netns) | The gateway, for everybody. |
+| Podman, rootful (5.7) | The visitor's address for IPv4. The gateway for the computer itself. IPv6 not checked. |
+| Podman, rootless (5.7), a container started by itself | The visitor's address for IPv4. |
+| Podman, rootless (5.7), on a network of its own, which Podman Compose makes | One container address, such as `10.89.0.2`, for everybody. |
+| Podman, rootless, with `slirp4netns`, the default before Podman 5 | `10.0.2.100`, for everybody. Checked by choosing that network in 5.7, not with an older Podman. |
+| Docker Desktop on Windows or macOS | Not checked. |
+
+Where the table says "for everybody", a visitor from the internet looks like somebody at home. Plain HTTP from outside is then not refused, and everybody shares one count of wrong guesses. Do not forward a port of your router to such a set-up. Put a proxy in front, name it, turn "HTTPS only" on, and [[Install Hatchdoor with Docker Compose#Behind a reverse proxy|let nothing but the proxy reach Hatchdoor's own port]].
+
+## HTTPS
+
+Over plain HTTP, whoever sits between a browser and Hatchdoor can read the password, the code and the notes. At home that is your own network. Outside it is anybody, so Hatchdoor accepts plain HTTP from a [[#Where a visitor comes from|home address]] and refuses it from everywhere else, browsers and agents alike. A browser gets a page that says so, and an agent gets an error that names HTTPS as the reason. Only the files the page is drawn with and the open pages of the manual still answer.
+
+Hatchdoor does not do HTTPS itself: the proxy or tunnel in front of it does, and tells Hatchdoor so. [[Install Hatchdoor with Docker Compose#Behind a reverse proxy]] has the settings.
+
+**"HTTPS only"** (`HATCHDOOR_HTTPS_ONLY`) refuses plain HTTP from home too. It is off unless you turn it on. One thing still gets in over plain HTTP: a connection to `localhost` that starts where Hatchdoor itself runs, and that no proxy handed on. Installed without a container, that is a browser on the server that opens `http://localhost:42824`. When your proxy runs on the same computer and you named `127.0.0.1`, Hatchdoor takes that browser for the proxy and refuses it too. In a container it is the inside of the container, because a browser on the same computer reaches Hatchdoor through the container network. If you shut yourself out, set it to `false` and start Hatchdoor again.
+
+Turn it on once HTTPS works, and with the proxy named. Without a named proxy Hatchdoor cannot see that anybody arrives over HTTPS, refuses them all, and says so in the log at its start. A browser that opened Hatchdoor over HTTPS while it was on keeps using HTTPS for this address for a year, also after you turn it off.
+
+A sign-in made over HTTPS has a cookie of its own, which the browser never sends over plain HTTP. Somebody who opens Hatchdoor at its `https://` address and at its plain one at home signs in once at each.
+
+## Security lines in the log
+
+Each wrong guess, each try that had to wait and each request refused for want of HTTPS is one line in the log. Other refusals are not, such as a change another website asked your browser for: the address there is your own. The lines have a fixed format, so that a tool such as fail2ban or CrowdSec can block an address in your firewall:
+
+```text
+Security: event=<event> address=<address>
+```
+
+| Event | What happened |
+| --- | --- |
+| `wrong_password` | A sign-in name and a password that do not go together, or a wrong current password |
+| `wrong_code` | A wrong code from an authenticator app |
+| `wrong_agent_key` | An agent key that does not work |
+| `wrong_link` | The code of an invite or reset link that does not work, or of a setup link while nobody has set Hatchdoor up |
+| `too_many_tries` | A try that was refused because it had to wait |
+| `plain_http_refused` | Plain HTTP from outside the home network, or from anywhere with "HTTPS only" on |
+
+The address is an IPv4 or IPv6 address in its short form, or `unknown` when Hatchdoor cannot see it. What somebody typed is never in the line.
+
+**This format is a promise.** The word `Security:`, the two fields, their order and the names of these events stay as they are until a new major version. A later version may add events, and fields after `address`. What stands before `Security:` on the line, such as the time and the level, is not part of the promise. The lines are warnings, so a `RUST_LOG` that hides warnings hides them too.
+
+For fail2ban, save this as `/etc/fail2ban/filter.d/hatchdoor.conf`. It reads the lines as Hatchdoor prints them, and as Docker keeps them in a container's `-json.log` file:
+
+```ini
+[Definition]
+failregex = ^(?:\{"log":")?\S*\s+\S*\s*WARN\S* (?:\S*request\S* )?Security: event=(?:wrong_password|wrong_code|wrong_agent_key|wrong_link|too_many_tries) address=<ADDR>(?:\\n|$)
+```
+
+It leaves out `plain_http_refused`, because that is usually somebody who followed an old address.
+
+Before you let a tool block addresses:
+
+- **Name your proxy first.** Otherwise the address in every line is the proxy's, and blocking it shuts everybody out. The same goes for a set-up where [[#What Docker and Podman pass on|everybody has one address]].
+- **Block where the visitor connects.** Behind a proxy on another computer, that is the proxy's firewall and not this one's.
+- **With Docker, block in the right list.** Docker handles the ports it publishes before the firewall's usual rules. In fail2ban, add `chain = DOCKER-USER` to the jail.
+
 ## Git HTTPS credentials
 
 Each Vault's remote can have an HTTPS token that Hatchdoor signs in with when it fetches or pushes. The token is write-only: once saved, no read returns it, and Hatchdoor's own debug output hides it. An edit to a Vault says `keep`, `remove` or `replace` for the credential, so a stored token never has to be sent back to you and resent to survive the edit. [[HTTP API reference]] has the request shape.
@@ -248,6 +355,7 @@ The first request goes within a minute of turning the report on. After that Hatc
 
 A public, read-only demo (`HATCHDOOR_DEMO_MODE=true`) changes these rules, and not in the same way everywhere:
 
+- Plain HTTP works from everywhere, because a demo has no password to protect. "HTTPS only" ends that.
 - Settings and model setup do not exist: their routes answer `404`.
 - Vault reads are public and need no token, which is the point of a demo.
 - Vault write and Vault control routes exist and answer `403 demo_read_only`.

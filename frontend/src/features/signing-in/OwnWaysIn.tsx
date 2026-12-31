@@ -211,7 +211,12 @@ export function ChangePassword({
       />
       <ProofField proof={proof} />
       <ErrorLine message={wrong?.at === null ? wrong.message : null} />
-      <FormButtons busy={busy} action="Change password" onCancel={onCancel} />
+      <FormButtons
+        busy={busy}
+        wait={proof.slowed.wait}
+        action="Change password"
+        onCancel={onCancel}
+      />
     </form>
   );
 }

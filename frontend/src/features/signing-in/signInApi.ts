@@ -27,6 +27,8 @@ export type Refusal = {
   code: string | null;
   message: string;
   field?: string;
+  /** Seconds to wait first, after too many wrong tries. */
+  retryAfter?: number;
   /** For someone who has no authenticator app on file yet. */
   authenticator?: NewAuthenticator;
 };
@@ -129,6 +131,7 @@ function whyNot(refused: Refusal): Exclude<SetupLink, "live"> {
     case "setup_link_dead":
     case "invite_link_dead":
     case "reset_link_dead":
+    case "too_many_tries": // A link that works never waits.
       return "dead";
     case "people_files_damaged":
       return "damaged";
@@ -306,6 +309,7 @@ export async function send(
         code: refused.code,
         message: String(refused.error ?? refused.message),
         field: refused.field,
+        retryAfter: Number(response.headers.get("Retry-After")) || undefined,
         authenticator: refused.authenticator,
       };
     }

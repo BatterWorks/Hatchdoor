@@ -62,6 +62,19 @@ export function onUnauthorized(handler: UnauthorizedHandler | null): void {
   unauthorizedHandler = handler;
 }
 
+/** On every refusal of plain HTTP (`HTTPS_NEEDED` in src/door.rs): `required`
+ * from outside the home network, `required-everywhere` at home too. */
+const HTTPS_HEADER = "X-Hatchdoor-Https";
+let httpsNeededHandler: ((everywhere: boolean) => void) | null = null;
+
+/** Register a callback fired when the server takes nothing from this page
+ * because it came over plain HTTP. */
+export function onHttpsNeeded(
+  handler: ((everywhere: boolean) => void) | null,
+): void {
+  httpsNeededHandler = handler;
+}
+
 /** `RequestInit` plus an optional per-call timeout override. Slow-by-nature
  * requests (attachment uploads, note mutations on large vaults) need more than
  * the default read timeout. */
@@ -117,6 +130,10 @@ export async function apiFetch(
       redirect: "manual",
       signal: timeoutController.signal,
     });
+    const https = res.status === 403 ? res.headers.get(HTTPS_HEADER) : null;
+    if (https) {
+      httpsNeededHandler?.(https === "required-everywhere");
+    }
     const source = refusalSource(res);
     // Answers still in flight from before a sign-in would otherwise ask for
     // the next one.

@@ -3,6 +3,7 @@ import { useRef, useState, type FormEvent, type RefObject } from "react";
 import { isWholeCode, NOT_A_CODE } from "./digits";
 import { missingChars, tooShort } from "./passwordRules";
 import type { Credentials, NewAuthenticator, SignInAnswer } from "./signInApi";
+import { useSlowed, type Slowed } from "./useSlowed";
 
 /** What someone who comes in has chosen so far. The digits and the key come once
  * the server has asked for them. */
@@ -24,6 +25,7 @@ export type JoiningSteps = {
   setKeep: (keep: boolean) => void;
   error: string | null;
   busy: boolean;
+  slowed: Slowed;
   takePassword: (event: FormEvent) => void;
   takeDigits: (event: FormEvent) => void;
   /** To an empty slate, but for the password. */
@@ -59,6 +61,7 @@ export function useFirstWayIn({
   const [keep, setKeep] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const slowed = useSlowed();
   // One whose answer got lost may well have been finished.
   const unanswered = useRef(false);
   const passwordField = useRef<HTMLInputElement>(null);
@@ -84,6 +87,10 @@ export function useFirstWayIn({
       return;
     }
     setBusy(false);
+    if (slowed.by(refused)) {
+      setDigits("");
+      return;
+    }
     if (refused.code === null && (typed || endsWithPassword)) {
       unanswered.current = true;
     }
@@ -126,9 +133,10 @@ export function useFirstWayIn({
     setKeep,
     error,
     busy,
+    slowed,
     takePassword: (event) => {
       event.preventDefault();
-      if (busy) {
+      if (busy || slowed.wait > 0) {
         return;
       }
       if (missingChars(password) > 0) {
@@ -140,7 +148,7 @@ export function useFirstWayIn({
     },
     takeDigits: (event) => {
       event.preventDefault();
-      if (busy || !authenticator) {
+      if (busy || slowed.wait > 0 || !authenticator) {
         return;
       }
       if (!isWholeCode(digits)) {

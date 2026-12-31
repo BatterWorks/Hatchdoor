@@ -557,12 +557,11 @@ const SIGN_IN_ASKED_EVERY: Duration = if cfg!(test) {
 pub async fn vault_collection_events_handler(
     State(state): State<AppState>,
     Extension(access): Extension<VaultAccess>,
+    arrival: crate::arrival::Arrival,
     headers: HeaderMap,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
-    let sign_ins: Vec<String> = crate::auth::presented_sign_ins(&state.people, &headers)
-        .into_iter()
-        .map(str::to_string)
-        .collect();
+    let presented = crate::auth::presented_sign_ins(&state.people, arrival.https, &headers);
+    let sign_ins: Vec<String> = presented.into_iter().map(str::to_string).collect();
     let people = state.people.clone();
     let demo = state.demo_mode;
     let stands = move || demo || people.stands(&sign_ins);

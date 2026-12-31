@@ -46,8 +46,13 @@
 - A Vault with **No Git** says on its page in Settings that it keeps no record of who changed what, and that **Local history** starts one. [#1044]
 - In the activity record, the line for a Vault whose settings changed names the settings, such as `repository_url`, so that you can find which key pointed a Vault at another Git address. [#1044]
 - The activity record gets a line when a setting of the **Settings** page was changed in the environment instead. The next start writes it, with the server as the one who did it. [#1044]
+- Wrong guesses slow down. After ten wrong passwords, codes, agent keys or one-time links from one address within half an hour, that address waits 30 seconds after each further wrong one, and the sign-in page counts down on its button. Guessing at one name from many addresses is slowed the same way. Nobody gets locked out: the wait ends by itself, and somebody else's guesses do not hold up a browser that person signed in with before. [#1045]
+- Each wrong guess, each try that had to wait and each refused plain HTTP request is one line in the log, `Security: event=… address=…`. The format is fixed and in the manual, with a filter for fail2ban. [#1045]
+- `HATCHDOOR_TRUSTED_PROXY` names the reverse proxy or tunnel in front of Hatchdoor. From that address alone Hatchdoor believes `X-Forwarded-For` and `X-Forwarded-Proto`, so it knows a visitor's own address and whether they used HTTPS. `HATCHDOOR_HTTPS_ONLY=true` refuses plain HTTP at home too. [#1045]
 
 ### Changed
+- **Action needed if you reach Hatchdoor from the internet:** plain HTTP is accepted from your home network and over a VPN such as Tailscale, and refused from everywhere else, for browsers and agents alike. Put a proxy that adds HTTPS in front, and name it in `HATCHDOOR_TRUSTED_PROXY`. A browser gets a page that says so. A public demo still takes plain HTTP. [#1045]
+- Every answer carries stricter browser security headers. A page of Hatchdoor runs scripts from Hatchdoor's own files only, and a note no longer previews a PDF from another website. A sign-in made over HTTPS gets a cookie that the browser never sends over plain HTTP. [#1045]
 - **Breaking:** agent keys replace the shared MCP password. `HATCHDOOR_MCP_BEARER_TOKEN` opens nothing any more, so make a key for each of your agents and paste it where the password was. **Settings** and `GET /api/settings` no longer have the password, and `POST /api/settings/mcp-token/generate` is gone. `HATCHDOOR_MCP_ENABLED=true` without a password no longer stops the start. [#1042]
 - **Breaking:** no agent can add, change, pause or disconnect a Vault, publish a recovery branch or choose the search model in this version. The tools `create_vault`, `edit_vault`, `enable_vault`, `disable_vault`, `disconnect_vault`, `publish_recovery_branch`, `accept_gemma_terms` and `decline_gemma_terms` are left out of an agent's tool list and refuse when called. `list_vaults` no longer gives an agent a Vault's source, exclusions, commit identity and error messages. A person does and sees all of that in the web app. [#1042]
 - **Let assistants change notes** (`HATCHDOOR_MCP_WRITE_ENABLED`) is on in a fresh install, where each key's own level decides. An install where it was switched off in **Settings** or `.env` keeps it off, and every key then only reads. Changing it or **Let assistants connect (MCP)** asks an admin for the code from their phone, and `PATCH /api/settings` takes it as `proof`. [#1042]
@@ -75,6 +80,7 @@
 [#1042]: https://github.com/BatterWorks/Hatchdoor/issues/1042
 [#1043]: https://github.com/BatterWorks/Hatchdoor/issues/1043
 [#1044]: https://github.com/BatterWorks/Hatchdoor/issues/1044
+[#1045]: https://github.com/BatterWorks/Hatchdoor/issues/1045
 [#1062]: https://github.com/BatterWorks/Hatchdoor/issues/1062
 
 ## v2.12.1 - 2026-12-30

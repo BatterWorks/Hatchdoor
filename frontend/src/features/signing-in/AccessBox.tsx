@@ -13,6 +13,7 @@ import { useHelp, type HelpLocation } from "../help";
 import { isWholeCode, onlyDigits } from "./digits";
 import { ErrorLine } from "./ErrorLine";
 import { LOOKS, type Look } from "./looks";
+import { sendLabel, type Slowed } from "./useSlowed";
 
 type FootLink = { label: string; onClick: () => void };
 
@@ -108,7 +109,21 @@ export function ManualLink({
   );
 }
 
-export function AccessError({ message }: { message: string | null }) {
+/** Why the form was refused, or that it has to wait. */
+export function AccessError({
+  message,
+  slowed,
+}: {
+  message: string | null;
+  slowed?: Slowed;
+}) {
+  if (slowed?.message) {
+    return (
+      <p className="access-warn" role="status">
+        {slowed.message}
+      </p>
+    );
+  }
   return message ? (
     <p className="access-error" role="alert">
       {message}
@@ -320,18 +335,21 @@ export function KeepSignedIn({
 
 export function SubmitButton({
   busy = false,
+  wait = 0,
   children,
 }: {
   busy?: boolean;
+  /** Seconds until it can be pressed. */
+  wait?: number;
   children: ReactNode;
 }) {
   return (
     <UiButton
       type="submit"
       className="is-primary access-submit"
-      disabled={busy}
+      disabled={busy || wait > 0}
     >
-      {children}
+      {sendLabel(wait, children)}
     </UiButton>
   );
 }

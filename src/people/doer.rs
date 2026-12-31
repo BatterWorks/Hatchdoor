@@ -57,9 +57,14 @@ impl Doer {
 impl PeopleAccess {
     /// As [`Self::prove`]. An agent's key is its proof: making one that is high
     /// enough asked its admin for theirs (ADR-59 decision 4).
-    pub(super) async fn prove_by(&self, by: &Doer, proof: Option<String>) -> Result<(), Refused> {
+    pub(super) async fn prove_by(
+        &self,
+        by: &Doer,
+        proof: Option<String>,
+        address: Option<IpAddr>,
+    ) -> Result<(), Refused> {
         match by {
-            Doer::Person(actor) => self.prove(actor, proof).await,
+            Doer::Person(actor) => self.prove(actor, proof, address).await,
             Doer::Agent { .. } => Ok(()),
         }
     }

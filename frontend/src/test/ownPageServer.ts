@@ -9,6 +9,7 @@ import type { VaultSummary } from "../types";
 import type { OwnPage, OwnSignIn } from "../features/signing-in/ownPage";
 
 export const RIGHT_CODE = "123456";
+export const TOO_MANY_TRIES = "Too many wrong tries. Wait a moment.";
 export const RIGHT_PASSWORD = "the old password";
 
 export const HERE: OwnSignIn = {
@@ -96,6 +97,8 @@ export function fakeOwnPage(over: Partial<OwnPage> = {}) {
     sent: [] as [string, Record<string, unknown>][],
     /** What the server says its address is, once one is set. */
     address: null as string | null,
+    /** Seconds this browser has to wait after too many wrong tries. */
+    slowedFor: 0,
     /** The Vaults they reach. */
     vaults: [] as VaultSummary[],
   };
@@ -145,6 +148,12 @@ export function fakeOwnPage(over: Partial<OwnPage> = {}) {
           address: "otpauth://totp/Hatchdoor:lotte?secret=ABCDEFGH",
           scan: ["10", "01"],
         }),
+      );
+    }
+    if (server.slowedFor > 0) {
+      return new Response(
+        JSON.stringify({ code: "too_many_tries", error: TOO_MANY_TRIES }),
+        { status: 429, headers: { "Retry-After": String(server.slowedFor) } },
       );
     }
     if (!server.page.proved_until) {

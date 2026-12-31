@@ -39,7 +39,9 @@ struct DocsState {
 impl DocsState {
     /// Whether this caller is signed in, which is what private pages need.
     fn reveals_private(&self, request: &Request) -> bool {
-        crate::auth::actor_of(&self.people, request.headers()).is_some()
+        let headers = request.headers();
+        let arrival = crate::arrival::Arrival::read(request.extensions(), headers);
+        crate::auth::actor_of(&self.people, &arrival, headers).is_some()
     }
 }
 
