@@ -8,7 +8,7 @@ Your Markdown files are the real copy of your notes. To search and list them qui
 
 ## The index is disposable, on purpose
 
-The index is built from the Vault's Markdown and holds nothing that is not in your files. Delete it and Hatchdoor rebuilds it from the files on disk, with nothing lost. That is why [[Understand where your data lives]] says to back up the Vault folder and not the cache folder.
+The index is built from the Vault's Markdown and holds nothing that is not in your files. Delete it and Hatchdoor rebuilds it from the files on disk, with nothing lost. That is why [[Understand where your data lives]] leaves the cache folder out of what to back up.
 
 Hatchdoor checks the cache for physical damage when it opens it. Damage found then, or during a later cache operation, moves the cache and any journal files to `.corrupt-...` files beside it and rebuilds every active Vault from Markdown. Search and indexed listings may be unavailable until their Vault's index is rebuilt. The note files are not changed. If recovery fails, the Vault's error says why and Hatchdoor keeps retrying.
 

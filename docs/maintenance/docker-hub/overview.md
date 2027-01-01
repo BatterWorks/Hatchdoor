@@ -71,7 +71,7 @@ chmod 700 data/cache data/state models people
 sudo chown -R 65532:65532 data models people
 ```
 
-`data/state` holds the list of your Vaults and must survive upgrades. `people` gets one folder per person, with the Vaults they add by name or from a Git address, so back it up like your notes. `models` holds the downloaded search model.
+`data/state` says who can sign in and holds the agent keys and the list of your Vaults. Back it up and keep it secret. `people` gets one folder per person, with the Vaults they add by name or from a Git address, so back it up like your notes. `models` holds the downloaded search model.
 
 Start it:
 

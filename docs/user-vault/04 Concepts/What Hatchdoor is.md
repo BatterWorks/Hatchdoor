@@ -16,7 +16,7 @@ So you can open the same notes in Obsidian, track them with Git, or stop using H
 
 You edit notes in the browser; see [[How to edit notes with the live editor]]. An agent edits the same notes over MCP, with tools such as `search_notes`, `create_note` and `edit_note` from the [[MCP tools reference]]. Both go through the same checked save: a change is refused if the note changed since it was read. So if you edit a note in the browser and an agent edits it a moment later, neither overwrites the other unnoticed.
 
-The two start with different amounts of trust. You are reviewing your own notes, and an agent acts on its own, so agent access starts read-only and you widen it when you are ready. [[The security model]] covers which password opens which door. [[Search and change notes with your agent]] covers the habit of reading before writing.
+The two start with different amounts of trust. You are reviewing your own notes, and an agent acts on its own, so the key you make for it only reads until you let it do more. [[The security model]] covers how people sign in and what an agent key opens. [[Search and change notes with your agent]] covers the habit of reading before writing.
 
 ## What it isn't
 
