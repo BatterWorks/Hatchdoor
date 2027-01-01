@@ -91,8 +91,8 @@ Right after the setup or an update to 3.0, somebody else in the house may have g
 If they will not, take over their account. It keeps the Vaults where they are and your agents working:
 
 1. [[#There is no admin to ask|Run the command]] with their sign-in name, open the link, and choose a password and add your own phone. That signs them out everywhere.
-2. In **Settings** → **People and groups**, open that account and select **Rename**. Give it a sign-in name of your own that nobody here has.
-3. In **Settings** → **Your sign-in and agent keys**, remove the account at a sign-in service if they connected one, and cancel the agent keys you do not know. Keep **Shared token from 2.x** while your agents use it.
+2. Go to **Settings** → **Your sign-in and agent keys** right away. If they connected an account at a sign-in service, remove it, because they can still come back in with it. Cancel the agent keys you do not know. Keep **Shared token from 2.x** while your agents use it.
+3. In **Settings** → **People and groups**, open that account and select **Rename**. Give it a sign-in name of your own that nobody here has.
 4. In **People and groups**, look at who else is there. Take the admin role from, or remove, everybody you did not expect.
 5. Add the other person again if they should have an account. They need another name, because the one they had is not given out again.
 
@@ -122,7 +122,7 @@ If your codes were moved to a phone that is not yours, those steps can ask for a
 
 If the log says that a file has a format this Hatchdoor does not read, nothing is damaged. You went back to an older version, and [[How to upgrade Hatchdoor#Go back to an earlier 3.x version]] has the step that is missing.
 
-If you have no backup and no saved copy from 3.x, the people cannot be saved, and your notes can. Deleting the damaged file does not help. Stop Hatchdoor, set the whole folder aside with `sudo mv data/state data/state-before`, and follow [[Understand where your data lives#If you lose the state folder]]. If `data/state-before` has a `vaults` folder, keep it: it has the notes of Vaults that Hatchdoor downloaded from Git.
+If you have no backup and no saved copy from 3.x, the people cannot be saved, and your notes can. Deleting the damaged file does not help. Stop Hatchdoor, set the whole folder aside with `sudo mv -T data/state data/state-before` (if it says "Directory not empty", use another name), and follow [[Understand where your data lives#If you lose the state folder]]. If `data/state-before` has a `vaults` folder, keep it: it has the notes of Vaults that Hatchdoor downloaded from Git.
 
 > [!warning] An older copy brings back that day's passwords and agent keys
 > `people.json` from a backup undoes, for everyone, what changed since: people added, renamed or removed, who is in which group, new passwords and new phones. Somebody you removed since then can sign in again, and so can somebody who knows a password that was changed because of it. `agent-keys.json` does the same for agents: a key you cancelled works again. Use the newest copy you have, and go through the list in [[Understand where your data lives#Put a backup back]] right after.
@@ -141,7 +141,7 @@ If that one does not work either, the program that adds the HTTPS may be broken.
 
 1. Put `HATCHDOOR_HTTPS_ONLY=false` in `.env`. If there is such a line already, change that one. It wins over what an admin chose in Settings.
 2. Run `docker compose up -d`.
-3. At home, open Hatchdoor at the number of the server and its port, such as `http://192.168.1.20:42824`. A browser that used the `https://` name before keeps changing that name to HTTPS for up to a year. If nothing answers, Hatchdoor only listens to its own computer: open `http://localhost:42824` there, or [[Install Hatchdoor with Docker Compose#Optional: expose Hatchdoor to your LAN|let the home network in]].
-4. Put the line back as it was once HTTPS works, or take it out if it was not there.
+3. At home, open Hatchdoor at the number of the server and its port, such as `http://192.168.1.20:42824`. A browser that used the `https://` name before keeps changing that name to HTTPS for up to a year. If nothing answers, Hatchdoor only listens to its own computer: open `http://localhost:42824` there, or [[Install Hatchdoor with Docker Compose#Optional: expose Hatchdoor to your LAN|let the home network in]]. If you took the `ports` section out of `compose.yaml`, put it back for now.
+4. Once HTTPS works, put the line in `.env` back as it was, or take it out if it was not there. Do the same with the `ports` section, and run `docker compose up -d` again.
 
 Installed without a container, Hatchdoor also [[The security model#HTTPS|lets in a browser on the server itself]]. [[How to troubleshoot common problems#Hatchdoor won't sign you in here]] has the other causes.

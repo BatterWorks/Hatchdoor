@@ -109,18 +109,21 @@ To put a copy back, with your own folder in place of `data/state` if you set `HO
 3. Set the newer files aside and put the files of that copy in their place, here for a copy of 3.0.0:
 
    ```bash
-   sudo sh -c 'mkdir data/state/newer-version &&
+   sudo sh -c 'ls data/state/saved-copies/3.0.0_20270301T080000Z/people.json &&
+     mkdir data/state/newer-version &&
      mv data/state/*.json data/state/newer-version/ &&
      cp -a data/state/saved-copies/3.0.0_20270301T080000Z/*.json data/state/'
    ```
 
+   Put the name of your own copy in both places. If it says "No such file", the name is wrong and nothing has moved yet. If it says that `newer-version` exists, that one is from an earlier time: use another name, such as `newer-version-2`, in both places and in step 5.
+
    Do not skip the setting aside. One newer file that stays behind can keep everybody out. If you set `HATCHDOOR_SETTINGS_FILE`, copy the saved `settings.json` over that file as well.
 4. Start Hatchdoor with `docker compose up -d`.
-5. Once everything works, delete `data/state/newer-version`. It holds the same secrets as the state folder, and the command above stops when it is still there from an earlier time.
+5. Once everything works, delete `data/state/newer-version`. It holds the same secrets as the state folder. Do not delete it before that, because it has the newest files about your people, agent keys and Vaults.
 
 Putting a copy back loses what changed since the update about **people, agent keys and sharing**. Somebody you added is gone, and a new password is the old one again. It also brings back what you took away since: a person you removed can sign in, and a key you cancelled works. Go through the list in [[Understand where your data lives#Put a backup back]] right after.
 
-The Vault list and Settings are those of the update too. A Vault you added since is not on the list, though its folder is still on disk. One you gave to somebody or deleted is on the list at its old place. Your notes keep every change.
+The Vault list and Settings are those of the update too. A Vault you added since is not on the list, though its folder is still on disk, and [[Understand where your data lives#Put a backup back|the same list]] says how to get it back. One you gave to somebody or deleted is on the list at its old place. Your notes keep every change.
 
 ### Stay on 2.x
 

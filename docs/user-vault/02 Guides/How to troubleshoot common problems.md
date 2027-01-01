@@ -82,6 +82,8 @@ A reset link works once, for 24 hours, and only the newest one works. Ask for a 
 
 **You are asked to add a code from your phone.** Everyone needs one, and you have none yet. Follow the three steps on the page: open an authenticator app, scan the square code or paste the key, and type the six digits. Nothing in Hatchdoor opens before that works.
 
+**"Open my authenticator app" opens another app than yours.** The phone chooses the app, and Hatchdoor cannot change that. An iPhone opens Apple's Passwords app until you choose another one in the iPhone's **Settings** → **General** → **AutoFill & Passwords** → **Set Up Codes In**. If your app is not in that list, press **Copy** next to the key on the page and paste it in your app, in the field for a one-time code.
+
 **You lost the phone with your codes.** Restore them from the authenticator app's own backup, or have an admin remove your code so that you can add a new phone. [[How to get back in when you are locked out#You lost your phone]] says how, also when there is no admin to ask.
 
 **Your password is not an agent key.** An agent key connects an agent. It does not open the browser.

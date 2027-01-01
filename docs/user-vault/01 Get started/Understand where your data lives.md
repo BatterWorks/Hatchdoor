@@ -38,7 +38,7 @@ Only Hatchdoor's own user and the computer's administrator account can open the 
 
 ## Put a backup back
 
-Put back only what you lost. Notes on their own bring back no password and no key, and Hatchdoor reads them again by itself. That holds for the people folder too: put back the one Vault or home folder that is missing, because everybody's newer notes are in the others.
+Put back only what you lost. Notes on their own bring back no password and no key, and Hatchdoor reads them again by itself. That holds for the people folder too: put back the one Vault or home folder that is missing, because everybody's newer notes are in the others. Hand what you put back there to Hatchdoor's user, such as `sudo chown -R 65532:65532 people/lotte`.
 
 The commands below are for the state folder on Linux, with a backup in `/mnt/backup`. If you set `HOST_STATE_PATH`, use that folder in place of `data/state`.
 
@@ -46,12 +46,15 @@ The commands below are for the state folder on Linux, with a backup in `/mnt/bac
 2. If the folder is still there, set it aside. Do not write over it.
 
    ```bash
-   sudo mv data/state data/state-before
+   sudo mv -T data/state data/state-before
    ```
+
+   If it says "Directory not empty", there is a `state-before` from an earlier time, and it can have your newest notes. Leave it, and use another name here and in steps 4 and 6, such as `state-before-2`.
 
 3. Put the one from the backup in its place, and hand it to Hatchdoor's user:
 
    ```bash
+   sudo mkdir -p data
    sudo cp -a /mnt/backup/state data/state
    sudo chown -R 65532:65532 data/state
    ```
@@ -63,7 +66,7 @@ The commands below are for the state folder on Linux, with a backup in `/mnt/bac
    sudo mv data/state-before/vaults data/state/vaults
    ```
 
-   If the first line says that there is no such folder, go on with the second.
+   If the first line says that there is no such folder, go on with the second. If you put a backup back more than once, the newest notes are in the `vaults` folder you used last.
 5. Start Hatchdoor with `docker compose up -d`.
 6. Once everything works, delete `data/state-before` and `data/state/vaults-from-backup`. The first has all the secrets of the state folder.
 
@@ -73,8 +76,8 @@ The commands below are for the state folder on Linux, with a backup in `/mnt/bac
 > 1. **People and groups.** In **Settings** → **People and groups**, remove who should not be there. Check who is an admin and who is in which group, because a group can open Vaults.
 > 2. **Passwords and phones.** When somebody changed a password because another person knew it, the old one works again, so they change it once more. When a phone was stolen, remove that person's code once more: [[How to get back in when you are locked out#You lost your phone]].
 > 3. **Agent keys.** In **Settings** → **Agent access (MCP)**, cancel the keys you had cancelled.
-> 4. **Vaults.** Open each Vault in Settings and stop the sharing you had stopped. A Vault you added since is not on the list, and its folder is still on disk, so connect it again.
-> 5. **Browsers.** Select **Sign everyone out** in **Settings** → **Security**.
+> 4. **Vaults.** Open each Vault in Settings and stop the sharing you had stopped. One you gave to somebody since is on the list at its old place. One you added since is not on the list, and its folder is still on disk, so connect it again. If that folder is in `data/state/vaults`, Hatchdoor does not take it: add the Git address again, and copy over the notes that had not been pushed.
+> 5. **Security.** In **Settings** → **Security**, check what you changed since, such as **HTTPS only** and the proxy you named. Then select **Sign everyone out**.
 
 A state folder from before the update to 3.0 has no people in it. Put back under 3.0, it makes Hatchdoor do the update again: whoever finishes the setup becomes the admin, and the old MCP password works for 30 new days.
 
@@ -90,7 +93,7 @@ sudo chown 65532:65532 data/state
 
 After `docker compose up -d` it is a fresh install with a [[Install Hatchdoor with Docker Compose#Open the setup link|setup link]], no people and an empty Vault list. Then build it up again:
 
-1. Add the people first, under the sign-in names they had. The home folders still have those names, and whoever you add under such a name gets that folder.
+1. Add the people first. Whoever had a home folder needs the name of that folder in `people` as their sign-in name, and then gets it back. That is the name they were first added under, so somebody you renamed since can be renamed again afterwards.
 2. Connect the Vaults: [[How to manage multiple Vaults]]. For one in a home folder, select **Type a path instead** and type it as Hatchdoor sees it, such as `/data/people/lotte/Garden`.
 3. You own every Vault you connect. Once a person has joined, [[How to manage multiple Vaults#Give a Vault to somebody else|give them back]] theirs.
 
