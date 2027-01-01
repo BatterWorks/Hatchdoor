@@ -1493,18 +1493,27 @@ export function NotePage({
       if (lookAfterRefusalRef.current) {
         return;
       }
-      const look = Symbol("look");
-      lookAfterRefusalRef.current = look;
-      const now = await getWriteCapabilities(vaultId).then(
-        ({ enabled }) => (enabled ? "open" : "access"),
-        (error) => (isVaultNotFoundError(error) ? "vault" : "unknown"),
-      );
-      if (
-        !onScreenRef.current ||
-        noteKey !== currentNoteKeyRef.current ||
-        // Newer news came meanwhile, and the page has acted on that.
-        look !== lookAfterRefusalRef.current
-      ) {
+      let look: symbol;
+      let now: "open" | "access" | "vault" | "unknown";
+      do {
+        look = Symbol("look");
+        lookAfterRefusalRef.current = look;
+        now = await getWriteCapabilities(vaultId).then(
+          ({ enabled }) => (enabled ? "open" : "access"),
+          (error) => (isVaultNotFoundError(error) ? "vault" : "unknown"),
+        );
+        if (
+          !onScreenRef.current ||
+          noteKey !== currentNoteKeyRef.current ||
+          // News that came meanwhile has settled it.
+          (!accessLostRef.current && !addressEmptyRef.current)
+        ) {
+          return;
+        }
+        // Or it has not, and this answer can be older than that news.
+      } while (lookAfterRefusalRef.current === null);
+      if (look !== lookAfterRefusalRef.current) {
+        // A later refusal looks for itself.
         return;
       }
       if (now === "access" || now === "vault") {

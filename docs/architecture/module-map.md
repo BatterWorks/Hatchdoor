@@ -7602,7 +7602,8 @@ once for itself (#1071). After `vault_not_found` or `vault_access_too_low` it as
 Source's notice goes; when the other of the two reasons stands by then, the notice
 says that one. When nobody can say, text typed in place is sent all the same, once
 Source is closed, and the clock's retries go on. These two share one look, until the
-next revision, change of write mode or note. After `note_not_found` Source reads the
+next revision, change of write mode or note; when one of those comes while the answer
+is out and the notice still stands, the page asks again. After `note_not_found` Source reads the
 note again, as the lookup does when it finds the note at its own slug, and text typed
 in place is left to the clock. Only the errors in `SAVING_ENDED_ERRORS` go this way.
 Closing Source without saving throws away no unsaved text typed in place, nor its

@@ -909,6 +909,33 @@ describe("a note whose Vault goes while it is open (#1039)", () => {
       expect(screen.queryByText(/You can only read this Vault now/)).toBeNull();
     });
 
+    it.each(["vaultGone", "readOnly"] as const)(
+      "asks again when news came meanwhile that settled nothing (%s)",
+      async (reason) => {
+        const server = serve();
+        const { allowWriting, bump } = open();
+        await editor();
+        server[reason] = true;
+        const answer = holdSave(server);
+        await type("Typed after.\n");
+        allowWriting(false);
+        server[reason] = false;
+        let tell = () => {};
+        server.beforeWord = new Promise((resolve) => (tell = resolve));
+        await answer();
+        await waitFor(() => expect(server.askedToWrite).toBe(1));
+        if (reason === "vaultGone") {
+          allowWriting(true);
+        } else {
+          // The app's own question failed, so it still says no.
+          bump(2);
+        }
+        await act(async () => tell());
+        await waitFor(() => expect(server.content).toBe("Typed after.\n"));
+        expect(server.askedToWrite).toBe(2);
+      },
+    );
+
     it.each(["slug", "vaultGone"] as const)(
       "takes the word of a Reload back once there is a version to load (%s)",
       async (reason) => {
