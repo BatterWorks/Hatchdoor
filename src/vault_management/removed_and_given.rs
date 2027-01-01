@@ -5,7 +5,7 @@
 //! A folder moves or goes only when it is the Vault and nothing more:
 //! [`WholeFolder`] is where that is settled for both.
 
-use super::placing::{MadeFolder, clear_earlier, end_set_aside, is_change_made};
+use super::placing::{MadeFolder, clear_earlier, end_set_aside, is_change_on_file};
 use super::*;
 use crate::folder_move::{self, MovedFolder, Route, delete_folder, move_folder};
 use crate::git::{ManagedCheckoutLease, home_clone};
@@ -124,19 +124,19 @@ pub(crate) fn settle_stopped_moves(registry: &VaultRegistryStore, people: &Peopl
         let route = &under_way.route;
         let settled = match &under_way.purpose {
             Purpose::SetAside { .. } => {
+                // It belongs to the address the Vault had before (#802).
+                if is_change_on_file(registry, vault_id, &under_way) == Ok(true) {
+                    forget_last_sync(registry, vault_id);
+                }
                 end_set_aside(registry, vault_id, &under_way)
-                    .inspect(|stands| {
-                        // It belongs to the address the Vault had before (#802).
-                        if *stands {
-                            forget_last_sync(registry, vault_id);
-                        }
-                    })
-                    .map(drop)
             }
-            Purpose::Gift { .. } => {
-                let owner = people.owner_of(vault_id).map(|owner| owner.id);
-                if is_change_made(&under_way, None, owner.as_deref()) {
-                    route.clear_up().map_err(|error| error.to_string())
+            Purpose::Gift { given: true, .. } => {
+                route.clear_up().map_err(|error| error.to_string())
+            }
+            Purpose::Gift { new_owner, .. } => {
+                let owner = people.owner_of(vault_id);
+                if owner.is_some_and(|owner| owner.id == *new_owner) {
+                    end_a_made_gift(registry, vault_id, &under_way, new_owner)
                 } else if people.is_damaged() {
                     Err("the people files don't say who owns it".to_string())
                 } else {
@@ -161,6 +161,31 @@ pub(crate) fn settle_stopped_moves(registry: &VaultRegistryStore, people: &Peopl
             ),
         }
     }
+}
+
+/// The Vault has its new owner. That is written down first: when the old folder
+/// cannot go yet, everybody who reads it later has to know, whoever owns the
+/// Vault by then.
+fn end_a_made_gift(
+    registry: &VaultRegistryStore,
+    vault_id: VaultId,
+    under_way: &MoveUnderWay,
+    new_owner: &str,
+) -> Result<(), String> {
+    let given = MoveUnderWay {
+        purpose: Purpose::Gift {
+            new_owner: new_owner.to_string(),
+            given: true,
+        },
+        ..under_way.clone()
+    };
+    registry
+        .note_move(vault_id, given)
+        .map_err(|error| error.to_string())?;
+    under_way
+        .route
+        .clear_up()
+        .map_err(|error| error.to_string())
 }
 
 fn forget_last_sync(registry: &VaultRegistryStore, vault_id: VaultId) {
@@ -604,7 +629,7 @@ impl VaultCollectionManagement<'_> {
         };
         let Purpose::Gift { given, .. } = earlier.purpose else {
             let listed = gift.before.source().clone();
-            let clear = move || clear_earlier(vault_id, &earlier, Some(&listed), None);
+            let clear = move || clear_earlier(vault_id, &earlier, &listed);
             return off_the_async_threads(clear).await;
         };
         let route = earlier.route.clone();
@@ -753,7 +778,7 @@ impl VaultCollectionManagement<'_> {
                 Purpose::Gift { given: false, .. } => Ok(false),
                 Purpose::Gift { given: true, .. } => earlier.route.clear_up().map(|()| true),
                 Purpose::SetAside { .. } => end_set_aside(&registry, vault_id, &earlier)
-                    .map(|_| true)
+                    .map(|()| true)
                     .map_err(std::io::Error::other),
             });
             if cleared.await.map_err(not_deleted)? {

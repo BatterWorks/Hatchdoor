@@ -34,6 +34,9 @@ pub struct Route {
     /// What tells the folder from a copy, from an empty mount point and from
     /// whatever else has its name. `None` when it was not there.
     folder: Option<Looks>,
+    /// It is known to have moved to `to`, and there is no copy of it: while
+    /// something is there, that is the folder.
+    left: bool,
 }
 
 /// How to know a folder again after a rename. Its number alone does not do:
@@ -42,6 +45,8 @@ pub struct Route {
 #[serde(deny_unknown_fields)]
 struct Looks {
     inode: u64,
+    /// When it was made, which not every filesystem keeps.
+    made: Option<SystemTime>,
     /// The times of a few of the things directly in it.
     entries: Vec<Times>,
     /// When something was last put in it or taken out (mtime), which is all
@@ -92,6 +97,7 @@ impl Looks {
         }
         Ok(Self {
             inode: about.ino(),
+            made: about.created().ok(),
             entries,
             changed: (about.mtime(), about.mtime_nsec()),
         })
@@ -156,6 +162,12 @@ impl Looks {
             && fs::symlink_metadata(folder)
                 .is_ok_and(|about| about.is_dir() && about.ino() == self.inode)
     }
+}
+
+/// Whether `folder` was made when it was, which a copy never is.
+fn is_as_old(looks: &Looks, folder: &Path) -> bool {
+    looks.made.is_some()
+        && fs::symlink_metadata(folder).is_ok_and(|about| about.created().ok() == looks.made)
 }
 
 fn is_empty(folder: &Path) -> bool {
@@ -331,6 +343,7 @@ impl Route {
             copying: to.with_file_name(format!(".hatchdoor-copying-{own}")),
             aside: from.with_file_name(format!(".hatchdoor-moved-{own}")),
             folder,
+            left: false,
         })
     }
 
@@ -349,6 +362,9 @@ impl Route {
         let Some(looks) = &self.folder else {
             return Err(not_there(&self.from));
         };
+        if self.left && self.to.is_dir() {
+            return Ok(&self.to);
+        }
         // The new place last: a copy on another disk can have the same number.
         let places = [(&self.from, &self.to), (&self.to, &self.from)];
         let is_its_empty_place =
@@ -356,7 +372,9 @@ impl Route {
         // Something else in the old place has the number of the folder where
         // numbers go by the path.
         let is_something_else = |place: &Path, other: &Path| {
-            !looks.has_the_like_of_it(place) && looks.has_the_like_of_it(other)
+            !is_as_old(looks, place)
+                && !looks.has_the_like_of_it(place)
+                && looks.has_the_like_of_it(other)
         };
         places
             .iter()
@@ -381,14 +399,26 @@ impl Route {
             })
     }
 
-    /// The same once something of Hatchdoor's own is in the old place, which it
-    /// puts there only after the folder is gone from it.
-    pub fn found_moved(&self) -> io::Result<&Path> {
-        [&self.aside, &self.to]
-            .into_iter()
-            .find(|place| place.is_dir())
-            .map(PathBuf::as_path)
-            .ok_or_else(|| not_there(&self.to))
+    /// The same route, told that the folder has left its old place. `None` when
+    /// it can be found without.
+    pub fn of_what_left(&self) -> io::Result<Option<Self>> {
+        if self.aside.is_dir() || self.found().is_ok_and(|found| found == self.to) {
+            return Ok(None);
+        }
+        if !self.to.is_dir() {
+            return Err(not_there(&self.to));
+        }
+        Ok(Some(Self {
+            // For when it is back in its old place.
+            folder: Some(Looks::of(&self.to)?),
+            left: true,
+            ..self.clone()
+        }))
+    }
+
+    /// Whether `other` is the same move.
+    pub fn is_same_move(&self, other: &Self) -> bool {
+        self.copying == other.copying
     }
 
     /// Delete the copy at the new place, of which the original was found. It
@@ -411,11 +441,7 @@ impl Route {
     /// when it is the same as the original. Otherwise it stays, and this is
     /// where.
     pub fn go_back(&self) -> io::Result<Option<&Path>> {
-        self.go_back_from(self.found()?)
-    }
-
-    /// [`Self::go_back`] for a folder that is known to be at `folder`.
-    pub fn go_back_from(&self, folder: &Path) -> io::Result<Option<&Path>> {
+        let folder = self.found()?;
         remove_whole(&self.copying)?;
         if folder != self.from {
             remove_empty(&self.from)?;
@@ -959,6 +985,23 @@ mod tests {
             assert!(error.to_string().contains(&place.display().to_string()));
         }
         assert!(from.join("Mine.md").is_file() && to.join("notes/Plan.md").is_file());
+    }
+
+    /// A Vault of one note, which somebody edited after the stop.
+    #[test]
+    fn an_original_with_nothing_as_it_was_is_still_told_from_its_copy() {
+        let root = TempDir::new().expect("folder");
+        let (from, to) = (root.path().join("garden"), root.path().join("copy"));
+        fs::create_dir(&from).expect("folder");
+        if fs::metadata(&from).expect("folder").created().is_err() {
+            return;
+        }
+        fs::write(from.join("Home.md"), "porridge").expect("note");
+        let way = route(&from, &to);
+        copy(&from, &to).expect("copy");
+        fs::write(from.join("Home.md"), "porridge and beans").expect("edit");
+        assert_eq!(way.go_back().expect("back"), Some(to.as_path()));
+        assert!(from.is_dir());
     }
 
     /// A stop in the middle of deleting a copy must not leave half of it with

@@ -2257,7 +2257,8 @@ no copy that differs from the original. It knows the folder by when what is dire
 last changed (ctime), which a rename leaves alone and a copy cannot have, or, for an empty
 folder, by its own mtime. The inode comes after that: mergerfs and others give a renamed
 folder a new one, and whatever stands in the old place the old one (#1073). When neither place is known to be the folder, `found` is an error
-that names both, and nothing is deleted. `delete_folder` deletes one. Both take
+that names both, and nothing is deleted. `of_what_left` is for a caller that knows the folder
+moved, as from an empty clone in its old place, and the record then says so. `delete_folder` deletes one. Both take
 `keep_empty`, for a Vault that is the mount itself.
 
 **Consumers:** People and access (`homes.rs`), Vault collection management
@@ -3463,7 +3464,8 @@ in its archive, and otherwise `git::put_clone_back` puts it back. A start of
 the server calls the same function for a move that a stop cut off, and
 forgets the remembered Git turn when the change stands (#1073). What cannot be
 ended is logged with both folders, stays noted for the next start, and holds
-back another change of address, a gift and the deletion of the files. Every set-aside is
+back every other change of source, a gift and the deletion of the files: the
+old source has to stay on the list until the clone is back. Every set-aside is
 logged too, so the report survives a response that is lost. The response's optional
 `retired_checkout` (`RetiredCheckoutReport`: the archive path relative to the
 state directory, whether notes were committed, and the commits the old

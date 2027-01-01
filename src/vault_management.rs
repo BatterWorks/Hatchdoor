@@ -1169,6 +1169,9 @@ impl<'a> VaultCollectionManagement<'a> {
             if pending.identity_changed {
                 ensure_no_other_repository(pending.previous)?;
             }
+            if pending.identity_changed {
+                self.end_earlier_set_aside(vault_id, &pending)?;
+            }
             retired = match &replaced {
                 Some(clone) => self.retire_home_clone(vault_id, clone, &pending, &mut noted)?,
                 None => self.retire_managed_checkout(vault_id, &pending, &mut noted)?,

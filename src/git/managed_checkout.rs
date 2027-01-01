@@ -387,14 +387,13 @@ fn move_receipt(from: &Path, to: &Path) {
 }
 
 /// Put back what [`set_aside_repository`] moved along `route`, wherever it
-/// stopped (#639), from `folder`, where it was found. A clone that appeared in its place meanwhile is an error,
+/// stopped (#639). A clone that appeared in its place meanwhile is an error,
 /// and both stay.
 pub(super) fn put_back_repository(
     lease: &ManagedCheckoutLease,
     route: &Route,
-    folder: &Path,
 ) -> std::io::Result<()> {
-    if let Some(copy) = route.go_back_from(folder)? {
+    if let Some(copy) = route.go_back()? {
         tracing::warn!(
             folder = %copy.display(),
             "A copy of a set-aside clone was not deleted, because it is not the same as the clone"

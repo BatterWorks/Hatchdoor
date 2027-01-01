@@ -85,7 +85,7 @@ impl VaultRegistryStore {
         self.change_moves(|vaults| {
             if vaults
                 .get(&vault_id)
-                .is_some_and(|noted| noted.route == *route)
+                .is_some_and(|noted| noted.route.is_same_move(route))
             {
                 vaults.remove(&vault_id);
             }

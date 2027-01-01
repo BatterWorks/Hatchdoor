@@ -5,7 +5,8 @@ use super::home_folders::with_a_people_folder;
 use super::managing::joined;
 use super::own_page::{Browser, FIREFOX, begun};
 use super::own_vaults::{
-    NOTES, a_downloaded_one, adding, downloaded, from_git, id_of, list_revision, remote, vault_uri,
+    NOTES, a_downloaded_one, add_by_name, adding, downloaded, from_git, id_of, list_revision,
+    remote, vault_uri,
 };
 use super::vault_access::{came_to, listing};
 use super::*;
@@ -637,6 +638,11 @@ async fn a_change_that_cannot_be_ended_yet_holds_back_the_next_one() {
     std::fs::write(folder.join("New.md"), "in no commit").expect("note");
     let way = set_aside(&data, id, &folder, &clone_in(&folder, OTHER, None)).expect("noted");
     std::fs::write(folder.join("Mine.md"), "somebody's own").expect("in its place");
+    // So that only the empty clone in its place says that the old one left.
+    touch_everything_in(&way.to);
+    rewrite_noted(&data, id, |noted| {
+        noted["route"]["folder"]["inode"] = json!(1);
+    });
 
     let instance = start(&data, &stopped_clock()).await;
     assert!(state_file(&data, "vaults-on-the-move.json").exists());
@@ -649,6 +655,13 @@ async fn a_change_that_cannot_be_ended_yet_holds_back_the_next_one() {
         "Notes",
         from_git("https://example.invalid/third.git"),
     );
+    edit["confirm_identity_change"] = json!(true);
+    let came = came_to(&mut ann, "PATCH", &uri, Some(edit)).await;
+    assert_eq!(came, (409, "checkout_set_aside_failed".to_string()));
+    // Nor may the Vault become a plain folder: what it was says where its
+    // clone goes.
+    let plain = json!({ "type": "local" });
+    let mut edit = adding(&data, "Notes", plain);
     edit["confirm_identity_change"] = json!(true);
     let came = came_to(&mut ann, "PATCH", &uri, Some(edit)).await;
     assert_eq!(came, (409, "checkout_set_aside_failed".to_string()));
@@ -665,4 +678,75 @@ async fn a_change_that_cannot_be_ended_yet_holds_back_the_next_one() {
     assert!(!state_file(&data, "vaults-on-the-move.json").exists());
     assert_whole(&folder, "back");
     instance.stop().await;
+}
+
+fn noted(data: &TempDir, id: VaultId) -> Option<MoveUnderWay> {
+    let mut moves = store(data).moves_under_way().expect("moves");
+    moves.remove(&id)
+}
+
+/// The change was made, and the disk of the new place is away at the next
+/// start, so the original of the copy has to wait.
+#[tokio::test]
+async fn a_change_that_was_made_is_known_as_made_while_its_disk_is_away() {
+    let data = with_a_people_folder();
+    let (instance, mut admin) = begun(&data, &stopped_clock()).await;
+    let (_, mut ann) = joined(&instance, &mut admin, "ann").await;
+    let (ben, _) = joined(&instance, &mut admin, "ben").await;
+    let (_, notes) = a_downloaded_one(&data, &mut ann).await;
+    let garden = add_by_name(&data, &mut ann, "Garden").await;
+    let uri = format!("{}/owner", vault_uri(&id_of(&garden)));
+    let sent = json!({ "expected_registry_revision": list_revision(&data), "person_id": ben });
+    assert_eq!(came_to(&mut admin, "PUT", &uri, Some(sent)).await.0, 200);
+    drop((admin, ann));
+    instance.stop().await;
+    let id: VaultId = id_of(&notes).parse().expect("id");
+    let garden: VaultId = id_of(&garden).parse().expect("id");
+    let people = data.path().canonicalize().expect("data").join("people");
+    let away = people.join("away");
+
+    // A new address, saved, with the original of the copy still there.
+    let folder = people.join("ann/Notes");
+    let remembered = VaultRuntimeStateStore::beside_registry(&state_file(&data, "vaults.json"));
+    let turn = GitTurnRecord {
+        completed_at: std::time::SystemTime::now(),
+        outcome: GitTurnOutcome::Synchronized,
+    };
+    remembered.record_git_turn(id, turn).expect("remembered");
+    let next = clone_in(&folder, OTHER, None);
+    let clone = set_aside(&data, id, &folder, &next).expect("noted");
+    std::fs::rename(&clone.to, aside(&clone)).expect("only the original");
+    save(&data, id, next);
+    // A gift, with its new owner on file.
+    let to = people.join("ben/Garden");
+    let gift = Route::new(&people.join("ann/Garden"), &to).expect("route");
+    std::fs::create_dir(aside(&gift)).expect("the original");
+    std::fs::rename(&to, &away).expect("away");
+    let source = source_of(&data, garden);
+    let under_way = MoveUnderWay {
+        source,
+        enabled: true,
+        route: gift.clone(),
+        purpose: Purpose::Gift {
+            new_owner: ben.clone(),
+            given: false,
+        },
+    };
+    store(&data).note_move(garden, under_way).expect("noted");
+
+    start(&data, &stopped_clock()).await.stop().await;
+    assert!(aside(&clone).join("Home.md").is_file());
+    assert!(noted(&data, id).is_some());
+    assert_eq!(remembered.last_git_turn(id), None);
+    assert!(aside(&gift).is_dir());
+    let given = Purpose::Gift {
+        new_owner: ben,
+        given: true,
+    };
+    assert_eq!(noted(&data, garden).expect("noted").purpose, given);
+
+    std::fs::rename(&away, &to).expect("and back");
+    start(&data, &stopped_clock()).await.stop().await;
+    assert!(!aside(&gift).exists());
+    assert!(noted(&data, garden).is_none());
 }

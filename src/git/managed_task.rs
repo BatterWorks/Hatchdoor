@@ -443,22 +443,16 @@ pub fn put_clone_back(
         .map_err(classify_checkout_error)?;
     let put_back = || -> std::io::Result<()> {
         let Some(home) = home else {
-            return put_back_repository(&lease, route, route.found()?);
+            return put_back_repository(&lease, route);
         };
         if !downloaded {
             return wait_for_the_old_remote(route, home);
         }
-        let repository = home.repository;
-        // A place for the next clone, which comes after the move.
-        let folder = if home_clone::is_to_download(repository) {
-            route.found_moved()?
-        } else {
-            route.found()?
-        };
-        if folder != repository {
-            home_clone::discard(repository, home.next_subdirectory)?;
+        // What the next clone was to go into.
+        if route.found()? != home.repository {
+            home_clone::discard(home.repository, home.next_subdirectory)?;
         }
-        put_back_repository(&lease, route, folder)
+        put_back_repository(&lease, route)
     };
     put_back().map_err(|error| {
         classify_checkout_error(ManagedCheckoutError::SetAsideFailed(format!(

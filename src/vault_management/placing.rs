@@ -342,8 +342,7 @@ impl VaultCollectionManagement<'_> {
             .moves_under_way()
             .map_err(unusable)?;
         if let Some(earlier) = moves.get(&vault_id) {
-            let owner = self.state.people.owner_of(vault_id).map(|owner| owner.id);
-            clear_earlier(vault_id, earlier, Some(pending.previous), owner.as_deref())?;
+            clear_earlier(vault_id, earlier, pending.previous)?;
         }
         let under_way = MoveUnderWay {
             source: pending.previous.clone(),
@@ -357,6 +356,32 @@ impl VaultCollectionManagement<'_> {
         };
         *noted = Some(under_way.clone());
         pending.note_move(vault_id, under_way).map_err(unusable)
+    }
+
+    /// Before an edit gives a Vault another source. A clone that an earlier one
+    /// set aside, and that still has to go back, is found by the source it had:
+    /// that one has to stay on the list until then.
+    pub(super) fn end_earlier_set_aside(
+        &self,
+        vault_id: VaultId,
+        pending: &PendingEdit<'_>,
+    ) -> Result<(), VaultOperationError> {
+        // One that cannot be read is in the log since the start.
+        let moves = self.state.vault_registry.moves_under_way();
+        let Some(earlier) = moves.unwrap_or_default().remove(&vault_id) else {
+            return Ok(());
+        };
+        if matches!(earlier.purpose, Purpose::Gift { .. }) {
+            return Ok(());
+        }
+        clear_earlier(vault_id, &earlier, pending.previous).map_err(|error| {
+            VaultOperationError::new(
+                "checkout_set_aside_failed",
+                format!("Nothing changed. {error}"),
+                Some(vault_id),
+                false,
+            )
+        })
     }
 
     /// End what [`Self::note_set_aside`] wrote down. What cannot be ended stays
@@ -380,22 +405,34 @@ impl VaultCollectionManagement<'_> {
     }
 }
 
-/// Whether the change a folder moved for was made, for a Vault that is `listed`
-/// like this and belongs to `owner`. All that is left of the move then is to
-/// clear up after it.
-pub(super) fn is_change_made(
+/// Whether the change a clone was set aside for was saved, for a Vault that is
+/// `listed` like this. Another edit can have followed it, so this asks whether
+/// the old source is gone. No edit takes that away before the change has ended
+/// ([`VaultCollectionManagement::end_earlier_set_aside`]).
+fn is_change_saved(under_way: &MoveUnderWay, listed: &VaultSource) -> bool {
+    !same_source_identity(&under_way.source, listed)
+}
+
+/// [`is_change_saved`] as the list and the removed Vaults say now.
+pub(super) fn is_change_on_file(
+    registry: &VaultRegistryStore,
+    vault_id: VaultId,
     under_way: &MoveUnderWay,
-    listed: Option<&VaultSource>,
-    owner: Option<&str>,
-) -> bool {
-    match &under_way.purpose {
-        Purpose::Gift { new_owner, given } => *given || owner == Some(new_owner),
-        // Another edit can have followed it, so this asks whether the old
-        // source is gone.
-        Purpose::SetAside { .. } => {
-            listed.is_some_and(|listed| !same_source_identity(&under_way.source, listed))
-        }
+) -> Result<bool, String> {
+    let VaultRegistryState::Ready(listed) = registry.load().map_err(|error| error.to_string())?
+    else {
+        return Err("the list of Vaults can't be read".to_string());
+    };
+    if let Some(listed) = listed.definition(vault_id) {
+        return Ok(is_change_saved(under_way, listed.source()));
     }
+    let removed = registry.removed().map_err(|error| error.to_string())?;
+    Ok(removed
+        .iter()
+        .map(|removed| &removed.definition)
+        .any(|removed| {
+            removed.vault_id() == vault_id && is_change_saved(under_way, removed.source())
+        }))
 }
 
 /// Delete what an earlier move of a Vault left behind, of which only one record
@@ -404,10 +441,13 @@ pub(super) fn is_change_made(
 pub(super) fn clear_earlier(
     vault_id: VaultId,
     earlier: &MoveUnderWay,
-    listed: Option<&VaultSource>,
-    owner: Option<&str>,
+    listed: &VaultSource,
 ) -> std::io::Result<()> {
-    if !is_change_made(earlier, listed, owner) {
+    let is_done = match earlier.purpose {
+        Purpose::Gift { given, .. } => given,
+        Purpose::SetAside { .. } => is_change_saved(earlier, listed),
+    };
+    if !is_done {
         return Err(std::io::Error::other(
             "An earlier move of its folder has not ended yet. Restart Hatchdoor, and look in its log if this stays so.",
         ));
@@ -421,13 +461,12 @@ pub(super) fn clear_earlier(
 
 /// End the setting aside of a clone, wherever it stopped. When the list no longer
 /// has the old source, the change stands and the old clone stays in its archive.
-/// Otherwise the clone goes back to its place. Answers whether the change
-/// stands.
+/// Otherwise the clone goes back to its place.
 pub(super) fn end_set_aside(
     registry: &VaultRegistryStore,
     vault_id: VaultId,
     under_way: &MoveUnderWay,
-) -> Result<bool, String> {
+) -> Result<(), String> {
     let MoveUnderWay {
         source,
         route,
@@ -437,41 +476,36 @@ pub(super) fn end_set_aside(
     else {
         return Err("it is no clone that was set aside".to_string());
     };
-    let VaultRegistryState::Ready(listed) = registry.load().map_err(|error| error.to_string())?
-    else {
-        return Err("the list of Vaults can't be read".to_string());
-    };
-    let listed = match listed.definition(vault_id) {
-        Some(listed) => Some(listed),
-        None => registry
-            .removed()
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .map(|removed| removed.definition)
-            .find(|removed| removed.vault_id() == vault_id),
-    };
-    if is_change_made(
-        under_way,
-        listed.as_ref().map(VaultDefinition::source),
-        None,
-    ) {
-        return route
-            .clear_up()
-            .map(|()| true)
-            .map_err(|error| error.to_string());
+    let words = |error: std::io::Error| error.to_string();
+    if is_change_on_file(registry, vault_id, under_way)? {
+        return route.clear_up().map_err(words);
     }
     let home = match source {
         VaultSource::ManagedGit { .. } => None,
         _ => Some(home_clone_at(&route.from, source, next)),
     };
+    // A place for the next clone is made only once the old one has left it.
+    // That is written down before the place goes, for a stop after it.
+    let mut known = None;
+    if home.is_some() && *downloaded && home_clone::is_to_download(&route.from) {
+        known = route.of_what_left().map_err(words)?;
+    }
+    if let Some(route) = &known {
+        let under_way = MoveUnderWay {
+            route: route.clone(),
+            ..under_way.clone()
+        };
+        registry
+            .note_move(vault_id, under_way)
+            .map_err(|error| error.to_string())?;
+    }
     crate::git::put_clone_back(
         state_directory_of(registry),
         vault_id,
-        route,
+        known.as_ref().unwrap_or(route),
         *downloaded,
         home.as_ref(),
     )
-    .map(|()| false)
     .map_err(|error| error.message().to_string())
 }
 
