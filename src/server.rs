@@ -1992,6 +1992,7 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
             .settle(&instance_state)
             .map_err(|e| refuse_start(format!("Settings configuration error: {e}")))?;
         crate::vault_management::settle_stopped_moves(&vault_registry, &people);
+        crate::vault_management::settle_stopped_adds(&vault_registry, &people);
         people.record_changes_in_the_environment(&startup_snapshot, &instance_state);
         people.begin_with_service(sign_in_service);
         people.begin_with_demo_person(demo_person);
@@ -9776,6 +9777,8 @@ mod tests {
             .expect("response");
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()["content-type"], "text/event-stream");
+        // For nginx, which holds the events back otherwise.
+        assert_eq!(response.headers()["x-accel-buffering"], "no");
     }
 
     #[tokio::test]

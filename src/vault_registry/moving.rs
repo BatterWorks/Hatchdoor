@@ -3,18 +3,11 @@
 //! address. It is written down beside the list before the first change, so
 //! that a server that stops halfway knows at its next start what it was doing.
 
+use super::unfinished::Unfinished;
 use super::*;
 use crate::folder_move::Route;
 
 pub(super) const MOVING_FILE: &str = "vaults-on-the-move.json";
-const MOVING_SCHEMA_VERSION: u32 = 1;
-
-#[derive(Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StoredMoves {
-    schema_version: u32,
-    vaults: BTreeMap<VaultId, MoveUnderWay>,
-}
 
 /// Where a Vault was, how it was listed there, and where and why it goes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,7 +48,7 @@ impl VaultRegistryStore {
         vault_id: VaultId,
         under_way: MoveUnderWay,
     ) -> Result<(), VaultRegistryError> {
-        let _guard = self.lock_moves()?;
+        let _guard = self.lock_the_list()?;
         self.note_move_unlocked(vault_id, under_way)
     }
 
@@ -71,7 +64,7 @@ impl VaultRegistryStore {
     }
 
     pub(crate) fn forget_move(&self, vault_id: VaultId) -> Result<(), VaultRegistryError> {
-        let _guard = self.lock_moves()?;
+        let _guard = self.lock_the_list()?;
         self.change_moves(|vaults| {
             vaults.remove(&vault_id);
         })
@@ -84,7 +77,7 @@ impl VaultRegistryStore {
         vault_id: VaultId,
         route: &Route,
     ) -> Result<(), VaultRegistryError> {
-        let _guard = self.lock_moves()?;
+        let _guard = self.lock_the_list()?;
         self.change_moves(|vaults| {
             if vaults
                 .get(&vault_id)
@@ -95,68 +88,24 @@ impl VaultRegistryStore {
         })
     }
 
-    fn lock_moves(&self) -> Result<std::sync::MutexGuard<'_, ()>, VaultRegistryError> {
-        self.write_lock
-            .lock()
-            .map_err(|_| VaultRegistryError::LockPoisoned)
-    }
-
     pub(crate) fn moves_under_way(
         &self,
     ) -> Result<BTreeMap<VaultId, MoveUnderWay>, VaultRegistryError> {
-        let path = self.moving_path();
-        let unusable = |why: String| {
-            VaultRegistryError::Storage(format!(
-                "could not read the Vaults on the move in '{}': {why}",
-                path.display()
-            ))
-        };
-        let encoded = match fs::read(&path) {
-            Ok(encoded) => encoded,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(BTreeMap::new());
-            }
-            Err(error) => return Err(unusable(error.to_string())),
-        };
-        let stored: StoredMoves = serde_json::from_slice(&encoded)
-            .map_err(|_| unusable("it is not what Hatchdoor wrote".to_string()))?;
-        if stored.schema_version != MOVING_SCHEMA_VERSION {
-            return Err(unusable(
-                "another release of Hatchdoor wrote it".to_string(),
-            ));
-        }
-        Ok(stored.vaults)
+        self.moving_file().read()
     }
 
-    /// There is a file only while something is on the move.
     fn change_moves(
         &self,
         change: impl FnOnce(&mut BTreeMap<VaultId, MoveUnderWay>),
     ) -> Result<(), VaultRegistryError> {
-        let mut vaults = self.moves_under_way()?;
-        change(&mut vaults);
-        let path = self.moving_path();
-        if !vaults.is_empty() {
-            return write_private(
-                &path,
-                &StoredMoves {
-                    schema_version: MOVING_SCHEMA_VERSION,
-                    vaults,
-                },
-            );
-        }
-        match fs::remove_file(&path) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                Err(VaultRegistryError::Storage(format!(
-                    "could not remove '{}': {error}",
-                    path.display()
-                )))
-            }
-            _ => Ok(()),
-        }
+        self.moving_file().change(change)
     }
 
-    fn moving_path(&self) -> PathBuf {
-        self.path.with_file_name(MOVING_FILE)
+    fn moving_file(&self) -> Unfinished<'_> {
+        Unfinished {
+            registry: self,
+            name: MOVING_FILE,
+            what: "on the move",
+        }
     }
 }

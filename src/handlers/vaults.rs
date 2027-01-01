@@ -558,7 +558,7 @@ pub async fn vault_collection_events_handler(
     Extension(access): Extension<VaultAccess>,
     arrival: crate::arrival::Arrival,
     headers: HeaderMap,
-) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
+) -> impl IntoResponse {
     let presented = crate::auth::presented_sign_ins(&state.people, arrival.https, &headers);
     let sign_ins: Vec<String> = presented.into_iter().map(str::to_string).collect();
     let people = state.people.clone();
@@ -587,7 +587,11 @@ pub async fn vault_collection_events_handler(
         }
     });
     let events = revisions.merge(run_out).merge(shutting_down);
-    Sse::new(events.map_while(|event| event)).keep_alive(KeepAlive::default())
+    let events: Sse<_> = Sse::new(events.map_while(|event: Option<Result<_, Infallible>>| event));
+    // nginx keeps an answer back until it has enough of it, unless the answer
+    // says not to, and an event is never enough.
+    let not_held_back = [("x-accel-buffering", "no")];
+    (not_held_back, events.keep_alive(KeepAlive::default()))
 }
 
 #[cfg(test)]

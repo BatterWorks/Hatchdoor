@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::activity::{EntryGroup, EntryVault};
 use super::agent_keys::KeyOnFile;
 use super::*;
-use crate::vault_registry::VaultId;
+use crate::vault_registry::{AddedBy, VaultId};
 
 /// What a grant lets someone do with a Vault.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -425,6 +425,62 @@ impl PeopleAccess {
             Ok(vec![act.entry(Action::VaultAdded, &vault, Named::Nobody)])
         })
         .await
+    }
+
+    /// [`Self::own_added_vault`] at the start of the server, for a Vault that
+    /// was saved by one that stopped before it got there. It is as if that had
+    /// done it: an agent adds nothing with a key that had ended by then.
+    pub(crate) fn finish_add(
+        &self,
+        vault_id: VaultId,
+        added_by: &AddedBy,
+        cloned_into: Option<PathBuf>,
+        chose_the_folder: bool,
+    ) -> Result<(), Refused> {
+        let entry: Entry = serde_json::from_value(added_by.entry.clone())
+            .map_err(|error| Refused::Failed(error.to_string()))?;
+        let then = files::read_time(&entry.at)
+            .ok_or_else(|| Refused::Failed("no time it was added at".to_string()))?;
+        // The entry is written last, so where there is one the rest is done.
+        if self.says_it_was_added(vault_id)? {
+            return Ok(());
+        }
+        self.change(Unsaved::Undone, |records| {
+            if let Some(key_id) = &added_by.agent_key {
+                let key = records.keys.iter().find(|key| key.id == *key_id);
+                let agent = key
+                    .and_then(|key| records.agent_of(key, then))
+                    .ok_or(Refused::KeyEnded)?;
+                let by = Doer::Agent {
+                    agent: agent.clone(),
+                    most: KeyLevel::Admin,
+                };
+                records.adds_vaults(&by, then)?;
+                if chose_the_folder {
+                    records.chooses_folders(&by, then)?;
+                }
+                records.reach_added(&agent, vault_id);
+            }
+            let is_here = |id: &&String| records.person(id).is_some_and(Person::is_here);
+            let owner = added_by.owner.as_ref().filter(is_here).cloned();
+            if owner.is_some() || cloned_into.is_some() {
+                let on_file = records.vault_mut(vault_id);
+                on_file.owner = on_file.owner.take().or(owner);
+                on_file.cloned_into = cloned_into;
+            }
+            Ok(vec![entry])
+        })
+    }
+
+    fn says_it_was_added(&self, vault_id: VaultId) -> Result<bool, Refused> {
+        let Some(state_dir) = &self.inner.state_dir else {
+            return Ok(false);
+        };
+        let entries = activity::read(state_dir).map_err(Refused::Failed)?;
+        let vault_id = vault_id.to_string();
+        Ok(entries.iter().any(|entry| {
+            entry["action"] == "vault_added" && entry["vault"]["vault_id"] == *vault_id
+        }))
     }
 
     /// Hatchdoor cloned a repository into this folder for a Vault that was
@@ -900,6 +956,25 @@ impl VaultAccess {
 
     fn now(&self) -> SystemTime {
         self.people.inner.clock.now()
+    }
+
+    /// What [`PeopleAccess::own_added_vault`] is about to say of this Vault,
+    /// for [`PeopleAccess::finish_add`].
+    pub(crate) fn adding(&self, vault: &NamedVault) -> Result<AddedBy, Refused> {
+        let now = self.now();
+        let act = AccessAct {
+            who: &self.who,
+            from: &self.from,
+            now,
+        };
+        let entry = act.entry(Action::VaultAdded, vault, Named::Nobody);
+        let on_file = self.people.on_file();
+        Ok(AddedBy {
+            owner: (on_file.records.as_ref()).and_then(|records| self.who.adds_for(records)),
+            agent_key: self.agent().map(|agent| agent.key_id().to_string()),
+            entry: serde_json::to_value(entry)
+                .map_err(|error| Refused::Failed(error.to_string()))?,
+        })
     }
 
     /// The entry for something about no Vault that whoever asks did.

@@ -156,13 +156,15 @@ impl VaultRegistryStore {
 
     /// Take a Vault off the list that was just added and could not be given an
     /// owner, wherever the list is by now. Nothing keeps it.
-    pub(crate) fn take_off(&self, vault_id: VaultId) -> Result<(), VaultRegistryError> {
+    pub(crate) fn take_off(
+        &self,
+        vault_id: VaultId,
+    ) -> Result<VaultRegistrySnapshot, VaultRegistryError> {
         self.at_any_revision(|current| {
             let mut vaults = current.vaults;
             vaults.remove(&vault_id).ok_or_else(vault_not_found)?;
             self.commit(current.revision, vaults)
         })
-        .map(|_| ())
     }
 
     /// Make a change that holds at whatever revision the list is: changes to

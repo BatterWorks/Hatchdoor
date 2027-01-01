@@ -5,14 +5,15 @@
 //! A folder moves or goes only when it is the Vault and nothing more:
 //! [`WholeFolder`] is where that is settled for both.
 
-use super::placing::{MadeFolder, clear_earlier, end_set_aside, is_change_on_file};
+use super::placing::{clear_earlier, end_set_aside, is_change_on_file};
 use super::*;
 use crate::folder_move::{self, MovedFolder, Route, delete_folder, move_folder};
 use crate::git::{ManagedCheckoutLease, home_clone};
 use crate::home_folders;
 use crate::people::PeopleAccess;
 use crate::vault_registry::{
-    HeldVault, MoveUnderWay, Purpose, RemovedVault, canonical_or_normalized,
+    FirstContent, HeldVault, MadeFolder, MoveUnderWay, Purpose, RemovedVault,
+    canonical_or_normalized,
 };
 use crate::vault_runtime_state::VaultRuntimeStateStore;
 
@@ -272,7 +273,9 @@ fn back_from_a_stopped_move(
             if !(kept && path == &route.to) && home_clone::is_to_download(path) {
                 MadeFolder {
                     path: path.clone(),
-                    clone: Some(clone.clone()),
+                    holds: FirstContent::Clone {
+                        vault_subdirectory: clone.clone(),
+                    },
                 }
                 .take_back();
             }
@@ -298,7 +301,7 @@ fn refused(code: &'static str, message: String, vault_id: VaultId) -> VaultOpera
     VaultOperationError::new(code, message, Some(vault_id), false)
 }
 
-impl VaultCollectionManagement<'_> {
+impl VaultCollectionManagement {
     pub fn removed_vaults(&self) -> Result<RemovedVaults, VaultOperationError> {
         self.ensure_admin()?;
         let people = &self.state.people;
@@ -335,6 +338,19 @@ impl VaultCollectionManagement<'_> {
         vault_id: VaultId,
         expected_registry_revision: u64,
     ) -> Result<VaultMutationResponse, VaultOperationError> {
+        let core = self.clone();
+        to_the_end(async move {
+            core.bring_back_now(vault_id, expected_registry_revision)
+                .await
+        })
+        .await
+    }
+
+    async fn bring_back_now(
+        &self,
+        vault_id: VaultId,
+        expected_registry_revision: u64,
+    ) -> Result<VaultMutationResponse, VaultOperationError> {
         self.ensure_admin()?;
         let removed = self.removed_one(vault_id)?;
         self.ensure_no_home(removed.definition.source(), None)?;
@@ -366,6 +382,7 @@ impl VaultCollectionManagement<'_> {
         vault_id: VaultId,
         removed_at: &str,
     ) -> Result<(), VaultOperationError> {
+        let _leaving = self.state.vaults.begin_leaving(vault_id);
         loop {
             let revision = self.listed()?.revision();
             let registry = &self.state.vault_registry;
@@ -395,15 +412,8 @@ impl VaultCollectionManagement<'_> {
         self.shared_vault(vault_id)?;
         // Whoever asked can go away meanwhile, and the Vault has to end up in
         // one of the two places.
-        let (state, access) = (self.state.clone(), self.access.clone());
-        let given = tokio::spawn(async move {
-            VaultCollectionManagement::new(&state, access)
-                .give(vault_id, to, expected_registry_revision)
-                .await
-        });
-        given
-            .await
-            .map_err(|error| internal_error(error.to_string(), Some(vault_id)))?
+        let core = self.clone();
+        to_the_end(async move { core.give(vault_id, to, expected_registry_revision).await }).await
     }
 
     async fn give(
@@ -700,14 +710,15 @@ impl VaultCollectionManagement<'_> {
                 .transpose()
                 .map_err(std::io::Error::other)?;
             if lease.is_some() && !route.is_of_a_folder() {
+                let ready = home_clone::prepare(&route.copying, subdirectory.as_deref());
                 let mut made = MadeFolder {
                     path: route.copying,
-                    clone: Some(subdirectory),
+                    holds: FirstContent::Clone {
+                        vault_subdirectory: subdirectory,
+                    },
                 };
-                std::fs::create_dir(&made.path)?;
-                let subdirectory = made.clone.as_ref().and_then(Option::as_deref);
-                let ready = home_clone::prepare(&made.path, subdirectory)
-                    .and_then(|()| folder_move::rename_to_free_place(&made.path, &route.to));
+                let ready =
+                    ready.and_then(|()| folder_move::rename_to_free_place(&made.path, &route.to));
                 if let Err(error) = ready {
                     made.take_back();
                     return Err(error);
@@ -744,15 +755,8 @@ impl VaultCollectionManagement<'_> {
             .prove_admin(&self.access, proof)
             .await
             .map_err(SharingRefused::Person)?;
-        let (state, access) = (self.state.clone(), self.access.clone());
-        let deleted = tokio::spawn(async move {
-            VaultCollectionManagement::new(&state, access)
-                .delete(vault_id)
-                .await
-        });
-        deleted
-            .await
-            .map_err(|error| internal_error(error.to_string(), Some(vault_id)))?
+        let core = self.clone();
+        to_the_end(async move { core.delete(vault_id).await }).await
     }
 
     async fn delete(&self, vault_id: VaultId) -> Result<(), SharingRefused> {

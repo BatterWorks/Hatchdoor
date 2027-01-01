@@ -24,6 +24,7 @@
 //! middleware in `src/server.rs`, and the collection-wide SSE event stream,
 //! which is a transport concern with no MCP counterpart.
 
+mod adding;
 mod described_source;
 mod placing;
 mod public_demo;
@@ -37,6 +38,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
 
+pub(crate) use adding::settle_stopped_adds;
 pub use described_source::DescribedSource;
 use placing::{Placed, no_folder_named};
 pub use public_demo::{DemoReport, demo_report};
@@ -47,8 +49,10 @@ use crate::app_state::AppState;
 use crate::git::GitPollingClock;
 use crate::people::{
     Actor, Added, AddedGroup, Arrived, Caller, CameBack, CodeAlong, Credentials, Doer, Holder,
-    KeyLevel, Level, NamedVault, Need, NewSignIn, Refused, VaultAccess, VaultChange, WhoHasAccess,
+    KeyChange, KeyLevel, Level, NamedVault, Need, NewSignIn, Refused, VaultAccess, VaultChange,
+    WhoHasAccess,
 };
+use crate::to_the_end::to_the_end;
 use crate::vault::{LinkPathForm, LinkStyle};
 use crate::vault_error::VaultOperationError;
 use crate::vault_registry::{
@@ -56,7 +60,7 @@ use crate::vault_registry::{
     PendingEdit, PreparedEditError, VaultCommitIdentity, VaultDefinition, VaultDefinitionEdit,
     VaultDefinitionError, VaultGitMode, VaultId, VaultRegistryError, VaultRegistryRecovery,
     VaultRegistryRecoveryKind, VaultRegistrySnapshot, VaultRegistryState, VaultRegistryStore,
-    VaultSource, normalize_structural_source, same_source_identity,
+    VaultSource, canonical_or_normalized, normalize_structural_source, same_source_identity,
 };
 use crate::vault_runtime::{
     CollectionVaultSnapshot, LocalContentStatus, RecoveryBranchStatus, VaultActivationStatus,
@@ -783,22 +787,26 @@ fn public_vault_summary(
 
 /// The Vault collection management core. Cheap to construct per call, like
 /// [`crate::vault_read::VaultReadCore`] and
-/// [`crate::vault_mutation::VaultMutationCore`]; it borrows the composed
+/// [`crate::vault_mutation::VaultMutationCore`]; it has the composed
 /// runtime because a definition change touches the registry, the live
 /// collection runtime, the work coordinator, and the managed-Git scheduler
-/// together, and reconciling them in that order within one call is the behaviour this module exists to own.
-pub struct VaultCollectionManagement<'a> {
-    state: &'a AppState,
+/// together, and reconciling them in that order within one call is the
+/// behaviour this module exists to own. A change that is saved is followed up in
+/// a task with a clone of this ([`to_the_end`]), so a caller who hangs up leaves
+/// none half done.
+#[derive(Clone)]
+pub struct VaultCollectionManagement {
+    state: AppState,
     /// Asked first in every operation, so that a Vault out of reach is
     /// answered before anything about it can show.
     access: VaultAccess,
     folder_scope: FolderScope,
 }
 
-impl<'a> VaultCollectionManagement<'a> {
-    pub fn new(state: &'a AppState, access: VaultAccess) -> Self {
+impl VaultCollectionManagement {
+    pub fn new(state: &AppState, access: VaultAccess) -> Self {
         Self {
-            state,
+            state: state.clone(),
             access,
             folder_scope: FolderScope::Anywhere,
         }
@@ -810,9 +818,9 @@ impl<'a> VaultCollectionManagement<'a> {
     /// refused with `vault_path_outside_mount`; every other operation, and an
     /// edit that leaves a Vault's folder where it is, behaves as from
     /// [`Self::new`].
-    pub fn within_vault_mount(state: &'a AppState, access: VaultAccess) -> Self {
+    pub fn within_vault_mount(state: &AppState, access: VaultAccess) -> Self {
         Self {
-            state,
+            state: state.clone(),
             access,
             folder_scope: FolderScope::InsideMount,
         }
@@ -988,24 +996,28 @@ impl<'a> VaultCollectionManagement<'a> {
         &self,
         request: CreateVaultRequest,
     ) -> Result<VaultMutationResponse, VaultOperationError> {
+        let core = self.clone();
+        to_the_end(async move { core.create_now(request).await }).await
+    }
+
+    async fn create_now(
+        &self,
+        request: CreateVaultRequest,
+    ) -> Result<VaultMutationResponse, VaultOperationError> {
         self.access
             .adds_vaults()
             .map_err(|refused| VaultOperationError::refused(&refused, None))?;
-        // `VaultRegistryStore::add` generates the new Vault's ID internally
-        // but returns only the resulting snapshot, so the created ID is
-        // recovered by diffing the ID sets before and after. This is sound
-        // only because a successful `add` commits from exactly the revision
-        // this `load` observed (its own internal compare-and-swap rejects any
-        // commit that raced in between as a `RevisionConflict`, which never
-        // reaches this diff) — a future change to that CAS contract would
-        // need to preserve this guarantee or expose the generated ID
-        // directly.
-        let before_ids: BTreeSet<VaultId> = match self.state.vault_registry.load() {
-            Ok(VaultRegistryState::Ready(snapshot)) => snapshot.vault_ids().collect(),
-            Ok(VaultRegistryState::Recovery(recovery)) => return Err(recovery_error(&recovery)),
-            Err(error) => return Err(internal_error(error.to_string(), None)),
-        };
+        if let VaultRegistryState::Recovery(recovery) = (self.state.vault_registry.load())
+            .map_err(|error| internal_error(error.to_string(), None))?
+        {
+            return Err(recovery_error(&recovery));
+        }
         let Placed { source, made } = self.place(&request.name, request.source)?;
+        let vault = NamedVault {
+            id: VaultRegistryStore::new_vault_id().map_err(|error| registry_error(error, None))?,
+            name: Some(request.name.trim().to_string()),
+        };
+        let vault_id = vault.id;
 
         let definition = NewVaultDefinition {
             name: request.name,
@@ -1016,54 +1028,53 @@ impl<'a> VaultCollectionManagement<'a> {
             archive_folder: request.archive_folder,
             commit_identity: request.commit_identity,
         };
+        let added_by = (self.access.adding(&vault))
+            .map_err(|refused| VaultOperationError::refused(&refused, None))?;
+        self.begin_add(vault_id, Some(added_by), made.as_ref())?;
         let snapshot = self
             .state
             .vault_registry
-            .add(request.expected_registry_revision, definition)
-            .inspect_err(|_| {
-                if let Some(made) = &made {
-                    made.take_back();
-                }
-            })
+            .add_as(vault_id, request.expected_registry_revision, definition)
+            .inspect_err(|_| self.give_up_add(vault_id, made.as_ref()))
             .map_err(|error| registry_error(error, None))?;
 
-        let vault_id = snapshot.vault_ids().find(|id| !before_ids.contains(id));
         // Before the collection takes the Vault in: its owner then hears of it
         // with everyone else, and has it also when that step fails.
-        if let Some(vault_id) = vault_id {
-            let vault = NamedVault {
-                id: vault_id,
-                name: (snapshot.definition(vault_id)).map(|vault| vault.name().to_string()),
-            };
-            let cloned_into = made.as_ref().and_then(|made| {
-                made.clone.as_ref()?;
-                made.path.canonicalize().ok()
-            });
-            let people = &self.state.people;
-            let owned = people.own_added_vault(&self.access, vault, cloned_into, made.is_none());
-            if let Err(refused) = owned.await {
+        let cloned_into = (made.as_ref().filter(|made| made.is_clone()))
+            .map(|made| canonical_or_normalized(&made.path));
+        let people = &self.state.people;
+        let owned = people.own_added_vault(&self.access, vault, cloned_into, made.is_none());
+        match owned.await {
+            Ok(()) => self.forget_add(vault_id),
+            Err(refused) => {
                 error!(%vault_id, ?refused, "Could not save who owns a new Vault");
                 // Someone who is no admin would never see the Vault they made,
-                // and an agent may have lost its key since it asked.
+                // and an agent may have lost its key since it asked. Any other
+                // stays, and the next start of the server says whose it is.
                 if made.is_some() || self.access.agent().is_some() {
-                    (self.state.vault_registry)
-                        .take_off(vault_id)
-                        .map_err(|error| registry_error(error, None))?;
-                    if let Some(made) = &made {
-                        made.take_back();
-                    }
+                    self.take_off(vault_id).await?;
+                    self.give_up_add(vault_id, made.as_ref());
                     return Err(VaultOperationError::refused(&refused, None));
                 }
             }
         }
         self.reconcile_after_commit(&snapshot)
             .await
-            .map_err(|error| internal_error(error, vault_id))?;
-        Ok(self.mutation_response(&snapshot, vault_id))
+            .map_err(|error| internal_error(error, Some(vault_id)))?;
+        Ok(self.mutation_response(&snapshot, Some(vault_id)))
     }
 
     /// Edit an existing Vault definition.
     pub async fn edit(
+        &self,
+        vault_id: VaultId,
+        request: EditVaultRequest,
+    ) -> Result<VaultMutationResponse, VaultOperationError> {
+        let core = self.clone();
+        to_the_end(async move { core.edit_now(vault_id, request).await }).await
+    }
+
+    async fn edit_now(
         &self,
         vault_id: VaultId,
         request: EditVaultRequest,
@@ -1159,6 +1170,9 @@ impl<'a> VaultCollectionManagement<'a> {
         if !current.enabled() {
             self.wait_until_still(vault_id).await;
         }
+        if let Some(made) = &made {
+            self.begin_add(vault_id, None, Some(made))?;
+        }
         let mut retired = None;
         let mut noted = None;
         let mut forgets_last_sync = false;
@@ -1208,7 +1222,7 @@ impl<'a> VaultCollectionManagement<'a> {
         }
         let snapshot = saved.map_err(|error| {
             if let Some(made) = &made {
-                made.take_back();
+                self.give_up_made(vault_id, made);
             }
             match error {
                 PreparedEditError::Registry(error) => refused(error),
@@ -1224,20 +1238,19 @@ impl<'a> VaultCollectionManagement<'a> {
         {
             error!(%vault_id, %error, "Could not end the wait for a first download");
         }
-        let note_clone = async {
-            let Some(made) = made else { return };
-            let cloned_into = made.path.canonicalize().unwrap_or(made.path);
+        if let Some(made) = made {
+            let cloned_into = canonical_or_normalized(&made.path);
             let people = &self.state.people;
-            if let Err(error) = people.note_clone(&self.access, vault_id, cloned_into).await {
-                error!(%vault_id, ?error, "Could not note that Hatchdoor made a clone");
+            match people.note_clone(&self.access, vault_id, cloned_into).await {
+                Ok(()) => self.forget_made(vault_id),
+                // The next start of the server notes it.
+                Err(error) => {
+                    error!(%vault_id, ?error, "Could not note that Hatchdoor made a clone");
+                }
             }
-        };
-        // Both begun at once, and each ends by itself once begun: a caller who
-        // hangs up now leaves the edit with its entry.
-        tokio::join!(
-            note_clone,
-            self.record_edit(&current, &snapshot, credentials_replaced)
-        );
+        }
+        self.record_edit(&current, &snapshot, credentials_replaced)
+            .await;
         self.reconcile_after_commit(&snapshot)
             .await
             .map_err(|error| internal_error(error, Some(vault_id)))?;
@@ -1421,7 +1434,22 @@ impl<'a> VaultCollectionManagement<'a> {
         expected_registry_revision: u64,
         enabled: bool,
     ) -> Result<VaultMutationResponse, VaultOperationError> {
+        let core = self.clone();
+        to_the_end(async move {
+            core.set_enabled_now(vault_id, expected_registry_revision, enabled)
+                .await
+        })
+        .await
+    }
+
+    async fn set_enabled_now(
+        &self,
+        vault_id: VaultId,
+        expected_registry_revision: u64,
+        enabled: bool,
+    ) -> Result<VaultMutationResponse, VaultOperationError> {
         self.may(vault_id, Need::Manage)?;
+        let _leaving = (!enabled).then(|| self.state.vaults.begin_leaving(vault_id));
         let before = (self.listed().ok()).and_then(|list| list.definition(vault_id));
         let result = if enabled {
             self.state
@@ -1463,7 +1491,21 @@ impl<'a> VaultCollectionManagement<'a> {
         vault_id: VaultId,
         expected_registry_revision: u64,
     ) -> Result<VaultMutationResponse, VaultOperationError> {
+        let core = self.clone();
+        to_the_end(async move {
+            core.disconnect_now(vault_id, expected_registry_revision)
+                .await
+        })
+        .await
+    }
+
+    async fn disconnect_now(
+        &self,
+        vault_id: VaultId,
+        expected_registry_revision: u64,
+    ) -> Result<VaultMutationResponse, VaultOperationError> {
         self.may(vault_id, Need::Manage)?;
+        let _leaving = self.state.vaults.begin_leaving(vault_id);
         let vault = self.named(vault_id);
         let snapshot = self
             .state
@@ -1670,13 +1712,13 @@ impl<'a> VaultCollectionManagement<'a> {
         level: Level,
     ) -> Result<(), SharingRefused> {
         let vault = self.shared_vault(vault_id)?;
-        let people = &self.state.people;
-        people
-            .share_vault(&self.access, vault, to, level)
-            .await
-            .map_err(|refused| sharing_refused(vault_id, refused))?;
-        self.state.vaults.notify_access_changed(vec![vault_id]);
-        Ok(())
+        let core = self.clone();
+        to_the_end(async move {
+            let people = &core.state.people;
+            let shared = people.share_vault(&core.access, vault, to, level).await;
+            core.sharing_changed(vault_id, shared)
+        })
+        .await
     }
 
     /// Take someone or a group out of a Vault, or leave it.
@@ -1686,11 +1728,21 @@ impl<'a> VaultCollectionManagement<'a> {
         from: Holder,
     ) -> Result<(), SharingRefused> {
         let vault = self.shared_vault(vault_id)?;
-        let people = &self.state.people;
-        people
-            .stop_sharing_vault(&self.access, vault, from)
-            .await
-            .map_err(|refused| sharing_refused(vault_id, refused))?;
+        let core = self.clone();
+        to_the_end(async move {
+            let people = &core.state.people;
+            let stopped = people.stop_sharing_vault(&core.access, vault, from).await;
+            core.sharing_changed(vault_id, stopped)
+        })
+        .await
+    }
+
+    fn sharing_changed(
+        &self,
+        vault_id: VaultId,
+        changed: Result<(), Refused>,
+    ) -> Result<(), SharingRefused> {
+        changed.map_err(|refused| sharing_refused(vault_id, refused))?;
         self.state.vaults.notify_access_changed(vec![vault_id]);
         Ok(())
     }
@@ -1705,7 +1757,7 @@ impl<'a> VaultCollectionManagement<'a> {
     }
 
     fn named(&self, vault_id: VaultId) -> NamedVault {
-        let named = vaults_by_name(self.state).into_iter();
+        let named = vaults_by_name(&self.state).into_iter();
         named
             .into_iter()
             .find(|vault| vault.id == vault_id)
@@ -2010,16 +2062,17 @@ pub async fn remove_person(
     proof: Option<String>,
     caller: Caller,
 ) -> Result<(), Refused> {
-    let listed = vaults_by_name(state);
-    let removed = state
-        .people
-        .remove_person(by, id, proof, listed, caller)
-        .await;
-    removed.inspect(|_| {
-        // Their agents' keys ended with them.
-        state.tell_agents();
-        access_changed_everywhere(state);
+    let (state, by) = (state.clone(), by.into());
+    to_the_end(async move {
+        let listed = vaults_by_name(&state);
+        let removed = (state.people).remove_person(by, id, proof, listed, caller);
+        removed.await.inspect(|_| {
+            // Their agents' keys ended with them.
+            state.tell_agents();
+            access_changed_everywhere(&state);
+        })
     })
+    .await
 }
 
 /// Add a person. The groups they start in let them into Vaults, whose owners
@@ -2031,8 +2084,12 @@ pub async fn add_person(
     groups: Vec<String>,
     caller: Caller,
 ) -> Result<Added, Refused> {
-    let added = state.people.add_person(by, sign_in_name, groups, caller);
-    added.await.inspect(|_| access_changed_everywhere(state))
+    let (state, by) = (state.clone(), by.into());
+    to_the_end(async move {
+        let added = state.people.add_person(by, sign_in_name, groups, caller);
+        added.await.inspect(|_| access_changed_everywhere(&state))
+    })
+    .await
 }
 
 /// Rename a person, whom the access lists of open pages name.
@@ -2043,8 +2100,12 @@ pub async fn rename_person(
     sign_in_name: String,
     caller: Caller,
 ) -> Result<(), Refused> {
-    let renamed = state.people.rename(by, id, sign_in_name, caller);
-    renamed.await.inspect(|_| access_changed_everywhere(state))
+    let (state, by) = (state.clone(), by.into());
+    to_the_end(async move {
+        let renamed = state.people.rename(by, id, sign_in_name, caller);
+        renamed.await.inspect(|_| access_changed_everywhere(&state))
+    })
+    .await
 }
 
 /// Add a group. It opens nothing yet.
@@ -2055,8 +2116,12 @@ pub async fn add_group(
     people: Vec<String>,
     caller: Caller,
 ) -> Result<AddedGroup, Refused> {
-    let added = state.people.add_group(by, name, people, caller);
-    added.await.inspect(|_| access_changed_everywhere(state))
+    let (state, by) = (state.clone(), by.into());
+    to_the_end(async move {
+        let added = state.people.add_group(by, name, people, caller);
+        added.await.inspect(|_| access_changed_everywhere(&state))
+    })
+    .await
 }
 
 /// What an admin does to a group that is there, and that changes who reaches a
@@ -2075,19 +2140,23 @@ pub async fn change_group(
     change: GroupChange,
     caller: Caller,
 ) -> Result<(), Refused> {
-    let people = &state.people;
-    match change {
-        GroupChange::Rename(name) => people.rename_group(by, id, name, caller).await,
-        GroupChange::Remove => {
-            let listed = vaults_by_name(state);
-            people.remove_group(by, id, listed, caller).await
+    let (state, by) = (state.clone(), by.into());
+    to_the_end(async move {
+        let people = &state.people;
+        match change {
+            GroupChange::Rename(name) => people.rename_group(by, id, name, caller).await,
+            GroupChange::Remove => {
+                let listed = vaults_by_name(&state);
+                people.remove_group(by, id, listed, caller).await
+            }
+            GroupChange::PutIn(person_id) => people.put_in_group(by, id, person_id, caller).await,
+            GroupChange::TakeOut(person_id) => {
+                people.take_out_of_group(by, id, person_id, caller).await
+            }
         }
-        GroupChange::PutIn(person_id) => people.put_in_group(by, id, person_id, caller).await,
-        GroupChange::TakeOut(person_id) => {
-            people.take_out_of_group(by, id, person_id, caller).await
-        }
-    }
-    .inspect(|_| access_changed_everywhere(state))
+        .inspect(|_| access_changed_everywhere(&state))
+    })
+    .await
 }
 
 /// Give or take the admin role, and with it the management of every Vault and
@@ -2100,11 +2169,49 @@ pub async fn set_admin(
     proof: Option<String>,
     caller: Caller,
 ) -> Result<(), Refused> {
-    let set = state.people.set_admin(actor, id, admin, proof, caller);
-    set.await.inspect(|_| {
-        state.tell_agents();
-        access_changed_everywhere(state);
+    let (state, actor) = (state.clone(), actor.clone());
+    to_the_end(async move {
+        let set = (state.people).set_admin(&actor, id, admin, proof, caller);
+        set.await.inspect(|_| {
+            state.tell_agents();
+            access_changed_everywhere(&state);
+        })
     })
+    .await
+}
+
+/// Change an agent's key, whose agent looks at its tools again.
+pub async fn change_agent_key(
+    state: &AppState,
+    by: impl Into<Doer>,
+    (person_id, key_id): (String, String),
+    change: KeyChange,
+    proof: Option<String>,
+    caller: Caller,
+) -> Result<(), Refused> {
+    let (state, by) = (state.clone(), by.into());
+    to_the_end(async move {
+        let people = &state.people;
+        let changed = people.change_key(by, person_id, key_id, change, proof, caller);
+        changed.await.inspect(|()| state.tell_agents())
+    })
+    .await
+}
+
+/// Cancel an agent's key, or take one that ended off the list.
+pub async fn cancel_agent_key(
+    state: &AppState,
+    by: impl Into<Doer>,
+    (person_id, key_id): (String, String),
+    caller: Caller,
+) -> Result<(), Refused> {
+    let (state, by) = (state.clone(), by.into());
+    to_the_end(async move {
+        let people = &state.people;
+        let cancelled = people.cancel_key(by, person_id, key_id, caller);
+        cancelled.await.inspect(|()| state.tell_agents())
+    })
+    .await
 }
 
 /// An admin manages every Vault, and any Vault may have been shared with a group

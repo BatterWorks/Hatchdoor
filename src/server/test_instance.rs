@@ -212,8 +212,15 @@ impl TestInstance {
         &self,
         vault_id: crate::vault_registry::VaultId,
     ) -> crate::vault_runtime::VaultControlBlock {
-        let vaults = &self.instance.state.vaults;
-        vaults.runtime(vault_id).expect("a Vault on the list")
+        self.vault(vault_id).expect("a Vault on the list")
+    }
+
+    /// The same, when it runs.
+    pub(crate) fn vault(
+        &self,
+        vault_id: crate::vault_registry::VaultId,
+    ) -> Option<crate::vault_runtime::VaultControlBlock> {
+        self.instance.state.vaults.runtime(vault_id)
     }
 
     /// The same router with every request arriving from `address`.

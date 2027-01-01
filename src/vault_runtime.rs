@@ -1843,10 +1843,34 @@ pub struct VaultCollectionRuntime {
     watching: Option<WatcherContext>,
     snapshot_cache: Option<Arc<SqliteCache>>,
     reconcile_phase_lock: Arc<tokio::sync::Mutex<()>>,
+    /// How many changes are under way that take each of these Vaults out.
+    leaving: Arc<tokio::sync::watch::Sender<BTreeMap<VaultId, usize>>>,
     #[cfg(test)]
     after_reconcile_before_drain_hook: ReconcileTestHook,
     #[cfg(test)]
     after_post_wait_before_retirement_hook: ReconcileTestHook,
+}
+
+/// A change that turns a Vault off, or takes it off the list. The list says so
+/// before the running Vaults know, so this is there from before the save until
+/// they do, for [`VaultCollectionRuntime::wait_for_retired`].
+#[must_use]
+pub(crate) struct Leaving {
+    vault_id: VaultId,
+    leaving: Arc<tokio::sync::watch::Sender<BTreeMap<VaultId, usize>>>,
+}
+
+impl Drop for Leaving {
+    fn drop(&mut self) {
+        self.leaving.send_modify(|leaving| {
+            if let Some(changes) = leaving.get_mut(&self.vault_id) {
+                *changes -= 1;
+                if *changes == 0 {
+                    leaving.remove(&self.vault_id);
+                }
+            }
+        });
+    }
 }
 
 #[derive(Clone)]
@@ -1967,6 +1991,7 @@ impl VaultCollectionRuntime {
             watching: None,
             snapshot_cache: None,
             reconcile_phase_lock: Arc::new(tokio::sync::Mutex::new(())),
+            leaving: Arc::default(),
             #[cfg(test)]
             after_reconcile_before_drain_hook: Arc::new(Mutex::new(None)),
             #[cfg(test)]
@@ -1993,6 +2018,7 @@ impl VaultCollectionRuntime {
             }),
             snapshot_cache: None,
             reconcile_phase_lock: Arc::new(tokio::sync::Mutex::new(())),
+            leaving: Arc::default(),
             #[cfg(test)]
             after_reconcile_before_drain_hook: Arc::new(Mutex::new(None)),
             #[cfg(test)]
@@ -2025,6 +2051,7 @@ impl VaultCollectionRuntime {
             }),
             snapshot_cache: Some(snapshot_cache),
             reconcile_phase_lock: Arc::new(tokio::sync::Mutex::new(())),
+            leaving: Arc::default(),
             #[cfg(test)]
             after_reconcile_before_drain_hook: Arc::new(Mutex::new(None)),
             #[cfg(test)]
@@ -2314,9 +2341,26 @@ impl VaultCollectionRuntime {
         .await;
     }
 
+    /// Say that the list is about to have this Vault off, or not at all.
+    pub(crate) fn begin_leaving(&self, vault_id: VaultId) -> Leaving {
+        self.leaving
+            .send_modify(|leaving| *leaving.entry(vault_id).or_default() += 1);
+        Leaving {
+            vault_id,
+            leaving: self.leaving.clone(),
+        }
+    }
+
     /// Wait for every change to this Vault's notes that was let in before it
-    /// was turned off, removed or edited.
+    /// was turned off, removed or edited. Whoever holds a [`Leaving`] of the
+    /// same Vault waits for themselves here.
     pub(crate) async fn wait_for_retired(&self, vault_id: VaultId) {
+        let mut leaving = self.leaving.subscribe();
+        // It fails only once the sender is gone, and that is part of `self`.
+        let _ = leaving
+            .wait_for(|leaving| !leaving.contains_key(&vault_id))
+            .await;
+        drop(leaving);
         let retiring: Vec<_> = {
             let state = self
                 .state

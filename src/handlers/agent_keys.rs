@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use super::people::{RequestCaller, done, no_store, refusal, unreadable};
 use crate::app_state::AppState;
 use crate::people::{Actor, Caller, KeyChange, KeyLevel, KeyVaults, NewKey};
+use crate::vault_management::{cancel_agent_key, change_agent_key};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -131,14 +132,8 @@ pub async fn change_own_key_handler(
         ends_at: request.ends_at,
     };
     let person_id = actor.person().id.clone();
-    let changed = state
-        .people
-        .change_key(&actor, person_id, key_id, change, request.proof, caller)
-        .await;
-    if changed.is_ok() {
-        state.tell_agents();
-    }
-    done(changed)
+    let key = (person_id, key_id);
+    done(change_agent_key(&state, &actor, key, change, request.proof, caller).await)
 }
 
 /// `DELETE /api/v1/me/agent-keys/{key_id}`: cancel it, or take one that ended
@@ -171,12 +166,5 @@ async fn cancel(
     key_id: String,
     caller: Caller,
 ) -> Response {
-    let cancelled = state
-        .people
-        .cancel_key(actor, person_id, key_id, caller)
-        .await;
-    if cancelled.is_ok() {
-        state.tell_agents();
-    }
-    done(cancelled)
+    done(cancel_agent_key(state, actor, (person_id, key_id), caller).await)
 }

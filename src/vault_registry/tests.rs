@@ -6,11 +6,12 @@ use std::sync::{Arc, Barrier};
 use tempfile::tempdir;
 
 use super::{
-    DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS, DEFAULT_VAULT_REGISTRY_PATH,
-    HTTPS_CREDENTIALS_USERNAME_PLACEHOLDER, HttpsCredentialUpdate, HttpsCredentials,
-    NewVaultDefinition, REGISTRY_SCHEMA_VERSION, VaultCommitIdentity, VaultDefinitionEdit,
-    VaultDefinitionError, VaultGitMode, VaultId, VaultRecord, VaultRegistryError,
-    VaultRegistryRecoveryKind, VaultRegistryState, VaultRegistryStore, VaultSource,
+    AddUnderWay, AddedBy, DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS, DEFAULT_VAULT_REGISTRY_PATH,
+    FirstContent, HTTPS_CREDENTIALS_USERNAME_PLACEHOLDER, HttpsCredentialUpdate, HttpsCredentials,
+    MadeFolder, NewVaultDefinition, REGISTRY_SCHEMA_VERSION, VaultCommitIdentity,
+    VaultDefinitionEdit, VaultDefinitionError, VaultGitMode, VaultId, VaultRecord,
+    VaultRegistryError, VaultRegistryRecoveryKind, VaultRegistryState, VaultRegistryStore,
+    VaultSource,
 };
 
 #[test]
@@ -2894,4 +2895,45 @@ fn a_vault_taken_off_is_not_among_the_removed_ones() {
     };
     assert_eq!(listed.vault_ids().count(), 0);
     assert!(store.removed().expect("read").is_empty());
+}
+
+#[test]
+fn an_edit_leaves_the_owner_an_unfinished_add_still_has_to_give() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let store = VaultRegistryStore::new(folder.path().join("vaults.json"));
+    let id = VaultRegistryStore::new_vault_id().expect("an ID");
+    let added_by = AddedBy {
+        owner: Some("ann".to_string()),
+        agent_key: None,
+        entry: serde_json::json!({ "action": "vault_added" }),
+    };
+    let added = AddUnderWay {
+        added_by: Some(added_by),
+        made: None,
+    };
+    store.note_add(id, added.clone()).expect("noted");
+    let made = MadeFolder {
+        path: folder.path().join("Garden"),
+        holds: FirstContent::Clone {
+            vault_subdirectory: None,
+        },
+    };
+    let edit = AddUnderWay {
+        added_by: None,
+        made: Some(made.clone()),
+    };
+    store.note_add(id, edit.clone()).expect("noted");
+    let both = AddUnderWay {
+        made: Some(made),
+        ..added.clone()
+    };
+    assert_eq!(store.adds_under_way().expect("read")[&id], both);
+    store.forget_made(id).expect("forgotten");
+    assert_eq!(store.adds_under_way().expect("read")[&id], added);
+    store.forget_add(id).expect("forgotten");
+
+    // One with no owner to give leaves nothing, the file included.
+    store.note_add(id, edit).expect("noted");
+    store.forget_made(id).expect("forgotten");
+    assert!(!folder.path().join("vaults-being-added.json").exists());
 }
