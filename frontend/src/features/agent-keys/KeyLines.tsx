@@ -2,8 +2,9 @@ import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { useIsMobile } from "../../hooks/useIsMobile";
+import { sayRefusal } from "../../lib/nothingChanges";
 import { OpenLine, SettingsLine } from "../settings";
-import { lastUsed, onDay, say } from "../signing-in";
+import { capital, lastUsed, onDay, say } from "../signing-in";
 import {
   cancelKey,
   endsIn,
@@ -26,8 +27,6 @@ export const Pill = ({ children }: { children: ReactNode }) => (
 
 const Held = () => <Pill>only reads for now</Pill>;
 
-const capital = (text: string) => text[0].toUpperCase() + text.slice(1);
-
 /** Take a key that has ended off the list. */
 export function Clear({
   agentKey,
@@ -47,7 +46,7 @@ export function Clear({
     const refusal = await cancelKey(agentKey, you);
     setBusy(false);
     if (refusal) {
-      say(refusal.message);
+      sayRefusal(refusal, say);
     } else {
       onDone?.();
     }

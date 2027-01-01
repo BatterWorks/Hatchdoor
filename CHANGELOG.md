@@ -58,6 +58,9 @@
 - After an update from 2.x the agents keep working for 30 days without a change to their settings. The MCP token of 2.x becomes an agent key called **Shared token from 2.x**, which works from the first start of 3.0, before and after the setup. It manages when **Let assistants change notes** was on and reads when it was off, and an install with agents switched off gets none. The first admin gets it at the setup and can only take away from it: an earlier end, a lower level, fewer Vaults, or cancel it. A trip back to 2.x does not start the 30 days again. An agent on it hears the date when it connects. The admin reads it in a dialog, above their agent keys and on **Security**. Changes made with it carry the key's name without a person. **Security** also says when the server has no people folder yet. Scripts find `agents_of_2x_until` in `GET /api/v1/session`, `from_2x` on a listed key, and `token_from_2x` and `home_folders` in `GET /api/v1/security`. [#1051]
 - A public demo can show the whole app. An admin picks one person in **Settings** → **Security** → **Not a public demo**, or the setup file names one with `HATCHDOOR_DEMO_PERSON`, and visitors then look around as that person: the same Vaults, Settings, people, sharing, agent keys and devices. The form lists what visitors will see and what stays hidden before it saves. Nothing can be changed, and folder paths and network addresses are left out of every answer and shown as "hidden in a demo". With nobody picked a demo shows the notes of every Vault and no Settings, as before. Scripts read and pick the person at `/api/v1/security/demo`. [#1052]
 - An agent that tries a public demo is told that the server is a demo and that no key works there. The page **Public demo** says it before you turn the switch on when the server would not start as a demo, and links to the place that fixes it. [#1052]
+- A visitor who changes something on a public demo reads "This is a demo. Nothing can be changed here." where they are looking: above the buttons of the form, with everything they typed still there, under the row that adds someone in **Share**, or in a card in the corner where there is no form to close. [#1053]
+- After a public demo is switched off, each admin reads once from when to when the server was public and as whom visitors looked around, or that anyone could read the notes of all Vaults. A line on top of **Settings** → **Security** says so until that admin opens **Public demo**. [#1053]
+- The manual has a guide, **How to set up a public demo**, with the steps for an agent that fills one without a browser. [#1053]
 
 ### Changed
 - `settings.json` lives in the state folder. An update copies it there without the two tokens of 2.x and leaves the old file in the cache folder for the way back, so from 3.0 on you can delete the cache folder. A place named in `HATCHDOOR_SETTINGS_FILE` stays. **Let assistants change notes** keeps the value your install ran with, off when nobody had set it. [#1050]
@@ -99,6 +102,7 @@
 [#1050]: https://github.com/BatterWorks/Hatchdoor/issues/1050
 [#1051]: https://github.com/BatterWorks/Hatchdoor/issues/1051
 [#1052]: https://github.com/BatterWorks/Hatchdoor/issues/1052
+[#1053]: https://github.com/BatterWorks/Hatchdoor/issues/1053
 [#1062]: https://github.com/BatterWorks/Hatchdoor/issues/1062
 
 ## v2.12.1 - 2026-12-30

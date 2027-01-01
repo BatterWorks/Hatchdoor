@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 
 import { useIsMobile } from "../../hooks/useIsMobile";
+import { isDemoRefusal } from "../../lib/nothingChanges";
 import { SettingsLine } from "../settings";
 import {
   ErrorLine,
@@ -178,6 +179,7 @@ export function SignInLength({
   const [days, setDays] = useState(before);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [isRefusedOnADemo, setIsRefusedOnADemo] = useState(false);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy) {
@@ -194,6 +196,10 @@ export function SignInLength({
     const saved = await saveSecurity({ [SIGN_IN_DAYS]: String(+wanted) });
     setBusy(false);
     if ("refused" in saved) {
+      if (isDemoRefusal(saved.refused)) {
+        setIsRefusedOnADemo(true);
+        return;
+      }
       setError(saved.refused.message);
       field.current?.focus();
       return;
@@ -242,7 +248,12 @@ export function SignInLength({
         If you make it shorter, devices signed in longer ago than that are
         signed out now.
       </p>
-      <FormButtons busy={busy} action="Save" onCancel={onCancel} />
+      <FormButtons
+        busy={busy}
+        isRefusedOnADemo={isRefusedOnADemo}
+        action="Save"
+        onCancel={onCancel}
+      />
     </form>
   );
 }

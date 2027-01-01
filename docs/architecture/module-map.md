@@ -1420,7 +1420,7 @@ running version. `last_agent` is this module's too: the last MCP client's
 cleaned name and the time of its call. `observe` updates it in memory and
 reports a save as due only when the name changed or a minute has passed since
 the last save. Other sections belong to the features that write them through
-`write_section` (#425).
+`write_section` (#425): `was_public` (#1053) is the people module's, and the one a demo writes.
 
 **Consumers:** the runtime composition root, which reads whether the install
 existed before `vault_migration::prepare_registry` can write a registry,
@@ -1537,6 +1537,7 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/sign_in_name.rs`
 - `src/people/sign_in_service.rs`
 - `src/people/tests.rs`
+- `src/people/was_public.rs`
 - `src/people/tests/agent_keys.rs`
 - `src/people/tests/getting_back_in.rs`
 - `src/people/tests/groups.rs`
@@ -1548,6 +1549,7 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/tests/own_vaults.rs`
 - `src/people/tests/security.rs`
 - `src/people/tests/demo_person.rs`
+- `src/people/tests/was_public.rs`
 - `src/people/tests/service_change.rs`
 - `src/people/tests/service_on_links.rs`
 - `src/people/tests/service_sign_out.rs`
@@ -1564,7 +1566,7 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/vault_access.rs`
 - `src/people/wrong_guesses.rs`
 
-**Public contract:** `PeopleAccess` (`open`, `open_for_a_demo`, `of_a_demo`, `begin_with_demo_person`, `visitor`, `demo_person`, `demo_choices`, `pick_demo_person`, `standing`,
+**Public contract:** `PeopleAccess` (`open`, `open_for_a_demo`, `of_a_demo`, `begin_with_demo_person`, `visitor`, `demo_person`, `demo_choices`, `pick_demo_person`, `note_demo_began`, `note_demo_stopped`, `tell_admins_it_was_public`, `looked_at_public_demo`, `standing`,
 `offer_setup_link`, `check_setup_code`, `takes_the_old_web_token`, `setup_code_for_the_old_token`, `end_sharing_of_gone_vaults`, `finish_setup`, `sign_in`, `actor`,
 `sign_out`, and for a person's own page `own_page`, `prove`, `change_password`, `add_password`, `remove_password`,
 `offer_authenticator`, `replace_authenticator`, `give_up_code`,
@@ -1597,7 +1599,7 @@ commands on the server, and `saved_copies` (`left_by_2x`, `note_a_fresh_start`, 
 `vault-access.json` and `agent-keys.json` (versioned, replaced whole in one step), `activity.jsonl` (one JSON object per
 line, only ever added to), `reset-links.json` (written by the command alone),
 `sign-in-service.json` (the service an admin connected in the web app, with its secret),
-`setup-link.txt` and `setup-link-fresh.txt`, all mode 0600, `saved-copies/<version>_<moment>/` with the 2.x record as it was before an update (mode 0700, the three newest kept, #1050; it holds Git tokens and can hold the MCP token of 2.x, readable), and five sections of `instance.json`: `began_with_people`, written before the first Vault list of an instance that never ran 2.x (#1050), `people`, which says the people files
+`setup-link.txt` and `setup-link-fresh.txt`, all mode 0600, `saved-copies/<version>_<moment>/` with the 2.x record as it was before an update (mode 0700, the three newest kept, #1050; it holds Git tokens and can hold the MCP token of 2.x, readable), and six sections of `instance.json`: `was_public`, when the instance was a demo (#1053), `began_with_people`, written before the first Vault list of an instance that never ran 2.x (#1050), `people`, which says the people files
 were written once, `sign_in_rules`, the rules for signing in as the last start or save left them (#1046), `sign_in_service`, the service as the last start or change left it, with a slow fingerprint of its secret (#1047), and `environment_settings`, the live settings the last start knew, each with a
 fingerprint of the value the environment gave it (#1044).
 
@@ -1656,6 +1658,14 @@ An invite link (`invite.rs`) is a random code on the person's record, kept as a
 fingerprint, for 7 days. A person has not joined for as long as the record has
 one (`Person::has_joined`), and `join` takes it away in the step that saves the
 way in. `check_invite` changes nothing. Every dead link gets `Refused::DeadInvite`.
+
+After a demo (#1053, `was_public.rs`, ADR-63 decision 13) the admins hear that the
+instance was public. `serve` notes in `instance.json` when a demo begins to answer, after every
+refusal to start, and when it stops. The next ordinary start ends that time, puts a `public_demo`
+notice and what Security shows on the record of every admin, and only then forgets what was
+untold. With nobody set up, the setup does it. A restart as the same demo person goes on with
+the same time. A demo that was cut off counts as public until the next ordinary start. Neither a
+visitor nor somebody who is no admin gets any of it in an answer.
 
 Getting back in (#1038, `getting_back_in.rs`) is for somebody else only:
 `require_admin_over` refuses an admin who picks themselves. An admin's reset link
@@ -1826,7 +1836,7 @@ authentication, `src/handlers/people.rs`, `src/handlers/own_page.rs`,
 `mcp/tools/managing.rs` the changes to people, groups and keys).
 
 **Consumed dependencies:** `clock::Clock`, `home_folders::HomeFolders`, `InstanceStateStore` (the `people`,
-`environment_settings`, `sign_in_rules`, `sign_in_service` and `wrong_guesses` sections), `arrival` (`is_home`, `network_of`), `runtime_config` (`ConfigSnapshot`, which settings the environment pins and the rules for
+`environment_settings`, `sign_in_rules`, `sign_in_service`, `wrong_guesses` and `was_public` sections), `arrival` (`is_home`, `network_of`), `runtime_config` (`ConfigSnapshot`, which settings the environment pins and the rules for
 signing in, and `RuntimeConfig`, read again in the step that follows a save), `auth::constant_time_eq`, `folder_listing::is_plain_name` and
 `instance_state::is_invisible_format` for the sign-in name,
 `instance_state::clean_line` for the device, `argon2`, `blake3`, `ring` (HMAC-SHA1, and the signatures of the outside service), `ureq` (native TLS with system trust, no redirects, ten seconds), `qrcodegen`, `getrandom`,
@@ -5628,8 +5638,9 @@ boundaries are currently documentation-enforced.
 
 **Public contract:** `PublicDemoPage` and `PickDemoPerson`, the parts `demo` and
 `pick-demo-person` of the Security page. `publicDemo.ts` is the one client of
-`/api/v1/security/demo`. `WhatVisitorsSee.tsx` turns its counts into the two lists,
-which follow the person in the form before anything is saved.
+`/api/v1/security/demo`; `features/security/security.ts` sends `/api/v1/security/demo/seen`, because what it settles is in that report. `WhatVisitorsSee.tsx` turns its counts into the two lists,
+which follow the person in the form before anything is saved. After a demo the page says when the
+server was one, and opening it settles the line on top of Security (#1053).
 
 **Consumers:** `features/security/SecurityPage.tsx`.
 
@@ -5676,11 +5687,15 @@ full frontend checks.
 - `frontend/src/lib/storage.ts`
 - `frontend/src/lib/inTurn.ts`
 - `frontend/src/lib/visiting.ts`
+- `frontend/src/lib/nothingChanges.ts`
 - `frontend/src/styles/home.css`
 
 **Contract and responsibility:** `lib/visiting.ts` (#1052) holds whether this page is a
 visitor's to a public demo, as `GET /api/v1/session` said last (`noteVisiting`, called by Signing in
-alone), and reads which fields a demo left out of an answer (`isHiddenInDemo`). `App.tsx`
+alone), and reads which fields a demo left out of an answer (`isHiddenInDemo`). `lib/nothingChanges.ts` (#1053)
+is the one sentence a demo says to a change, tells its refusal from others (`isDemoRefusal`), and
+carries it to the corner card, which `App.tsx` shows (`sayNothingChanges`, `onNothingChanges`). A change made
+with one press calls `sayRefusal` (People and groups, Agent keys UI, Signing in, Vault access UI, Settings and the First-run checklist); a form shows Signing in's `DemoRefusal` instead. `App.tsx`
 opens Settings on a demo only for such a visitor. The shell bootstraps React/router/PWA, composes feature
 hooks and routes, owns responsive shell state, navigation, persistent shell
 preferences, topbar actions, and explorer placement. `main.tsx` mounts the app
@@ -6246,6 +6261,9 @@ not verify Rust-to-TypeScript wire compatibility.
 - `frontend/src/features/signing-in/useSlowed.ts`
 - `frontend/src/features/signing-in/HttpsNeededPage.tsx`
 - `frontend/src/features/signing-in/SinceLastVisit.tsx`
+- `frontend/src/features/signing-in/DemoRefusal.tsx`
+- `frontend/src/features/signing-in/WhenPublic.tsx`
+- `frontend/src/features/signing-in/publicTime.ts`
 - `frontend/src/features/signing-in/ListOf.tsx`
 - `frontend/src/features/signing-in/joinNames.ts`
 - `frontend/src/features/signing-in/ErrorLine.tsx`
@@ -6278,7 +6296,10 @@ without one (#1046), or for somebody with neither a trip to the service (#1048),
 an invite and a reset link. `ChooseWayIn` is the step before it, on the first two, while a service is
 connected (#1048). `useSlowed` is the wait after too many wrong tries, for every
 form that sends a secret: `useProof` carries it as `slowed`, and a form with a button of its own
-gives that button `sendLabel` (#1045). For `features/people/`, `features/security/`, `features/vault-access/` and `features/agent-keys/`: `ProvedDialog`, `FormButtons`, `lastUsed`, `onDay`, `ErrorLine`, `ListOf`,
+gives that button `sendLabel` (#1045). On a demo `useProof` and `ProvedDialog` show `RefusedOnADemo`
+in place of a form's buttons, and `DemoRefusal` is the message alone (#1053). `WhenPublic`, `whenPublic`, `notesOpen` and
+`PublicTime` put in words when the server was a public demo, for the notice, Security and the
+Public demo page. For `features/people/`, `features/security/`, `features/vault-access/` and `features/agent-keys/`: `ProvedDialog`, `FormButtons`, `lastUsed`, `onDay`, `ErrorLine`, `ListOf`,
 `joinNames`, `tieName`, `sendLabel`, `ManualLink`, `PasswordField`, `OwnTie`, `useStillHere`, `takeBack` (what the notice kept by `say` undoes, #1040), `useOwnPage`, `useOwnPageAsRead`, `loadOwnPage`, `say`, `send`, `readSession`, `Refusal` and
 `NOT_REACHED`. `useAmAdmin` tells the app whether the reader is an admin, `null`
 until the server said so; `App.tsx` reads the session again when the Vault list
@@ -6297,7 +6318,7 @@ drawing of adding an authenticator app, for setup and for a sign-in (#1035).
 Agent keys UI, the First-run checklist, and for `lib/appPerson.ts`
 `App.tsx`, `lib/writeDrafts.ts`, `api/api.ts` and `NotePage.tsx`.
 
-**Consumed dependencies:** `api/api.ts`, `lib/reloadGuard.ts` (`HeldEdit`),
+**Consumed dependencies:** `lib/nothingChanges.ts`, `api/api.ts`, `lib/reloadGuard.ts` (`HeldEdit`),
 `lib/clipboard.ts`, `lib/storage.ts`, `app/constants.ts`,
 `hooks/useIsMobile.ts`, Shared UI and `components/Brand.tsx`, the Help
 reader's links, Agent keys UI (the pages of a person's own keys), and Settings' `SettingsModal`, `SettingsPart`, `KeptNotice`, `OpenLine`, `SettingsLine`, `formatWhen`, `useHasUnsavedSettings`, `UnsavedAreLost`
@@ -6330,7 +6351,7 @@ page load names somebody else than the browser remembers (#1062).
 `src/handlers/people.rs`, `src/handlers/own_page.rs`, and the manual headings that
 `features/help/contextualLinks.ts` names.
 
-**Validation:** `App.startup-auth.test.tsx`, `YourSignIn.test.tsx`,
+**Validation:** `App.startup-auth.test.tsx`, `YourSignIn.test.tsx`, `DemoRefusal.test.tsx` (each kind of change a demo refuses, across features),
 `SinceLastVisit.test.tsx` (both against `frontend/src/test/ownPageServer.ts`),
 `App.proxy-sign-in.test.tsx`, for `lib/appPerson.ts` also `api.test.ts`,
 `writeDrafts.test.ts` and `NotePage.gone.test.tsx`, and full frontend checks.
@@ -6366,7 +6387,7 @@ answer. `words.ts` decides what needs a look and in which order.
 **Consumers:** `features/settings/SettingsPage.tsx`, `features/people/PeopleAndGroups.tsx`,
 `app/ExplorerPane.tsx` and `app/AppTopbar.tsx`.
 
-**Consumed dependencies:** `api/api.ts`, Settings' `saveProved`, `SettingsPart`, `SettingsLine`,
+**Consumed dependencies:** `lib/nothingChanges.ts`, `api/api.ts`, Settings' `saveProved`, `SettingsPart`, `SettingsLine`,
 `KeptNotice` and form classes, Signing in's proof, own page and request helpers, People and
 groups' `loadPeople` and the chip classes of `people.css`, Settings' `CopyLine` and `NoHomeFolders`, Signing in's `HomeFolders`, `hooks/useIsMobile`, and the Help reader's links.
 
@@ -6414,7 +6435,7 @@ the count in the index of Settings and for Vault access, with `ListedPerson` and
 **Consumers:** `features/settings/SettingsPage.tsx`, `features/vault-access/`, Security page
 (`loadPeople`, and the chip classes `.choice-chips` and `.choice-chip.is-word`) and Agent keys UI.
 
-**Consumed dependencies:** `api/api.ts`, `lib/clipboard.ts`, `vaults/`, Security page's
+**Consumed dependencies:** `lib/nothingChanges.ts`, `api/api.ts`, `lib/clipboard.ts`, `vaults/`, Security page's
 `PlainHttpNote`, Agent keys UI's `KeysOf` and `Pill`, and Vault access
 UI's words for the Vaults a removal leaves without an owner and its account of who loses
 what (`effectsOf`, `useHeldEffects`, `EffectList`), its reading of access lists (`levelOf`,
@@ -6472,7 +6493,7 @@ and an end date that has to be there. `agentKeys.ts` is the one client of the tw
 **Consumers:** Signing in (the own page and the notice at the next visit), People and groups
 (a person's page), `features/settings/SettingsPage.tsx`, and the First-run checklist.
 
-**Consumed dependencies:** `api/api.ts`, `lib/clipboard.ts`, `vaults/` for the names of
+**Consumed dependencies:** `lib/nothingChanges.ts`, `api/api.ts`, `lib/clipboard.ts`, `vaults/` for the names of
 Vaults, Signing in's own page, proof and request helpers, People and groups' list and chips,
 and Settings' page frame, modal, line and form classes.
 
@@ -6534,9 +6555,9 @@ Vault's `access`.
 **Consumers:** `features/settings/VaultSettingsIndex.tsx` and `SettingsPage.tsx`, and
 `features/people/`.
 
-**Consumed dependencies:** `vaults/`, the corner card (`setWriteNotice`, handed down by
+**Consumed dependencies:** `lib/nothingChanges.ts`, `vaults/`, the corner card (`setWriteNotice`, handed down by
 `App.tsx`), `features/people`'s `usePeople`, `loadPeople` and `shownName`, Signing in's
-request helper, `useOwnPage` and `ProvedDialog`, and Settings' `NoHomeFolders`, page frame,
+request helper, `useOwnPage`, `ProvedDialog` and `DemoRefusal`, and Settings' `NoHomeFolders`, page frame,
 modal, line and form classes.
 
 **Invariants:** a Vault without `access` (a demo's) counts as the reader's own. What is
@@ -7160,7 +7181,7 @@ each saves its own key alone, and a key the configuration file holds shows as
 locked. Storage failures never throw:
 a dismissal then holds for the visit only.
 
-**Consumed dependencies:** `api/api.ts`'s `apiFetch`, the settings HTTP
+**Consumed dependencies:** `lib/nothingChanges.ts`, `api/api.ts`'s `apiFetch`, the settings HTTP
 contract (the same requests Settings sends, unchanged), the What's new
 endpoint's `fresh_install` (#424), the settings response's `last_agent`
 (#426), Settings' public entry `features/settings/index.ts` (`FolderPicker`,
@@ -8022,7 +8043,7 @@ the warning index are shown in full. The shell hides the warnings of another
 Vault while the addressed note loads, avoiding a flash of the wrong warning.
 `writeApi.ts`'s `isRefusedWrite` tells a refusal (any 4xx, so nothing was written)
 from a failure or no answer, by the `status` its errors carry (#1000).
-`writeApi.ts` exports `DEMO_READ_ONLY_CODE`/`isDemoReadOnlyError`, reading
+`writeApi.ts` exports `isDemoReadOnlyError` (over `lib/nothingChanges.ts`), reading
 the `code` every write error now carries (`parseError` returns `{message,
 code}` rather than a bare string) so a demo refusal can be told apart from
 every other write failure. `App.tsx`'s `handleDemoRefusal` is the
@@ -8495,7 +8516,7 @@ and has diverged from `development`'s own (also incomplete) copy; treated as
 separate, pre-existing design-system documentation debt rather than in scope
 here.
 
-**Consumed dependencies:** authenticated `apiFetch` and `readJson`, the settings HTTP
+**Consumed dependencies:** `lib/nothingChanges.ts`, authenticated `apiFetch` and `readJson`, the settings HTTP
 contract, the folder listing `GET /api/v1/folders` (for `FolderPicker.tsx`,
 #430), (for `UnsavedDrafts.tsx`) `lib/writeDrafts.ts`'s held-draft
 functions, `features/signing-in`'s `YourSignIn` and `features/people`'s

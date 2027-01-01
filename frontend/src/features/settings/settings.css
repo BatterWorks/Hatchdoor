@@ -156,6 +156,14 @@
   color: var(--err-fg);
 }
 
+/* What a public demo says to a change (design system, "Public demo"). */
+.settings-notice-refused {
+  background: var(--hot-soft);
+  border-color: var(--hot);
+  color: var(--ink);
+  margin-bottom: 1rem;
+}
+
 /* ── layout ─────────────────────────────────────────────────────────────── */
 
 .settings-layout {

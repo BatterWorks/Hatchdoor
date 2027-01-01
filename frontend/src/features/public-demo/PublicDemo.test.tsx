@@ -10,6 +10,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { noteVisiting } from "../../lib/visiting";
+import { hearCornerCard, isRefused, refuseEveryChange } from "../../test/demo";
 import { stopTheClock } from "../../test/ownPageServer";
 import { RIGHT_CODE } from "../../test/peopleServer";
 import { fakeSecurity } from "../../test/securityServer";
@@ -96,6 +97,7 @@ const listUnder = async (title: string) => {
     .getAllByRole("listitem")
     .map((item) => item.textContent);
 };
+/** The form says no above the one button that is left. */
 const lineOf = (text: string) =>
   screen.getByText(text).closest(".settings-line");
 
@@ -229,6 +231,87 @@ describe("picking the demo person", () => {
   });
 });
 
+describe("after the switch went off (#1053)", () => {
+  const LAST_TIME = {
+    from: new Date(2026, 11, 20, 9, 12).toISOString(),
+    to: new Date(2026, 11, 29, 22, 40).toISOString(),
+    person: "nora",
+    vaults: null,
+  };
+  const checks = async () =>
+    (await screen.findAllByRole("listitem")).map((item) => item.textContent);
+
+  it("keeps a line on top of Security until Public demo is opened", async () => {
+    const server = fakeSecurity({
+      demo: { ...REPORT, last_time: LAST_TIME },
+      public_demo: { on: false, person: "nora", look_at: LAST_TIME },
+      // Something else to look at.
+      without_a_code: [],
+      an_admin_has_a_password: true,
+      token_from_2x: { ends_at: "2027-01-20T10:00:00Z", yours: false },
+    });
+    const { unmount } = show("");
+    const before = await checks();
+    expect(before[0]).toContain(
+      "This server was a public demo until yesterday",
+    );
+    expect(before[0]).toContain(
+      "From 20 December, 09:12 to 29 December, 22:40, anyone could look around as nora.",
+    );
+    expect(before.join()).not.toContain("Not a public demo");
+    expect(screen.getByText("2 things to look at.")).toBeVisible();
+    // Looking at the list is not looking at the page.
+    expect(server.sent).toEqual([]);
+
+    fireEvent.click(screen.getByRole("button", { name: /was a public demo/ }));
+    expect(await screen.findByText("The last time")).toBeVisible();
+    await waitFor(() =>
+      expect(server.sent).toEqual([["/api/v1/security/demo/seen", {}]]),
+    );
+    expect(lineOf("The last time")).toHaveTextContent(
+      "From 20 December, 09:12 to 29 December, 22:40. Visitors looked around as nora.",
+    );
+    unmount();
+
+    show("");
+    await waitFor(async () =>
+      expect((await checks()).at(-1)).toContain("Not a public demo"),
+    );
+    expect(screen.queryByText(/was a public demo/)).toBeNull();
+  });
+
+  it("counts as looked at from a page that was open through the restart", async () => {
+    // Its list of checks is from before the switch went off.
+    const server = fakeSecurity({
+      demo: { ...REPORT, last_time: LAST_TIME },
+      public_demo: { on: true, person: "nora" },
+    });
+    show();
+    await screen.findByText("The last time");
+    await waitFor(() =>
+      expect(server.sent).toEqual([["/api/v1/security/demo/seen", {}]]),
+    );
+  });
+
+  it("says what was open when nobody was picked", async () => {
+    const open = { ...LAST_TIME, person: null, vaults: 7 };
+    fakeSecurity({
+      demo: { ...REPORT, last_time: open },
+      public_demo: { on: false, person: null, look_at: open },
+    });
+    const { unmount } = show("");
+    expect((await checks())[0]).toContain(
+      "anyone could read the notes in all 7 Vaults.",
+    );
+    unmount();
+    show();
+    await screen.findByText("The last time");
+    expect(lineOf("The last time")).toHaveTextContent(
+      "Nobody was picked, so visitors could read the notes in all 7 Vaults.",
+    );
+  });
+});
+
 describe("a visitor to a demo", () => {
   it("is told nothing of a proxy nobody named but that it is there", async () => {
     noteVisiting(true);
@@ -262,10 +345,38 @@ describe("a visitor to a demo", () => {
         hidden_in_a_demo: ["address"],
       },
     });
+    const sent = refuseEveryChange();
     show("change-service");
-    fireEvent.click(await screen.findByRole("button", { name: "Save" }));
-    await waitFor(() => expect(server.sent).not.toEqual([]));
+    const name = await screen.findByLabelText("Name");
+    expect(screen.getByText("hidden in a demo")).toBeVisible();
+    fireEvent.change(name, { target: { value: "My service" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await isRefused();
+    expect(sent).toEqual(["PUT /api/v1/security/sign-in-service"]);
+    expect(server.sent).toEqual([]);
+    expect(name).toHaveValue("My service");
     expect(screen.queryByText("Type the address of the service.")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(await screen.findByText("Pocket ID")).toBeVisible();
+    expect(lineOf("Pocket ID")).toHaveTextContent("hidden in a demo");
+  });
+
+  it("is refused above the buttons of the other forms of Security", async () => {
+    noteVisiting(true);
+    fakeSecurity({
+      demo: { ...REPORT, demo: true, person_id: "id-nora" },
+      hidden: ["HATCHDOOR_TRUSTED_PROXY"],
+    });
+    refuseEveryChange();
+    const corner = hearCornerCard();
+    for (const open of ["pick-demo-person", "length", "proxy"]) {
+      const { unmount } = show(open);
+      fireEvent.click(await screen.findByRole("button", { name: "Save" }));
+      await isRefused();
+      unmount();
+    }
+    expect(corner).not.toHaveBeenCalled();
   });
 
   it("reads whom they look around as, and is asked for no code", async () => {

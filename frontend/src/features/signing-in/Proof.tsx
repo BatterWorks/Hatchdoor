@@ -7,12 +7,14 @@ import {
 } from "react";
 
 import { useIsMobile } from "../../hooks/useIsMobile";
+import { isDemoRefusal } from "../../lib/nothingChanges";
 import {
   SettingsModal,
   UnsavedAreLost,
   useHasUnsavedSettings,
 } from "../settings";
 import { DigitsField, PasswordField } from "./AccessBox";
+import { RefusedOnADemo } from "./DemoRefusal";
 import { ErrorLine, SlowedLine } from "./ErrorLine";
 import { prove, say, type OwnPage } from "./ownPage";
 import { leaveToProve } from "./serviceTrip";
@@ -42,7 +44,7 @@ function GoAndProve({
   to?: string;
   onCancel: () => void;
 }) {
-  const [error, setError] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [busy, setBusy] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const stillHere = useStillHere();
@@ -51,12 +53,12 @@ function GoAndProve({
     ? `Sign in at ${service} once more`
     : "Hatchdoor can't check that it's you";
   const go = async () => {
-    setError(null);
+    setRefusal(null);
     setBusy(true);
-    const refusal = await leaveToProve(to);
+    const refused = await leaveToProve(to);
     if (stillHere.current) {
       setBusy(false);
-      setError(refusal?.message ?? null);
+      setRefusal(refused);
     }
   };
   return (
@@ -91,27 +93,33 @@ function GoAndProve({
           prints one.
         </p>
       )}
-      <ErrorLine message={error} />
-      <div className="settings-modal-actions">
-        <button
-          type="button"
-          className="settings-btn"
-          onClick={onCancel}
-          disabled={busy}
-        >
-          Cancel
-        </button>
-        {service ? (
-          <button
-            type="button"
-            className="settings-btn settings-btn-hot"
-            onClick={() => void go()}
-            disabled={busy}
-          >
-            Go to {service}
-          </button>
-        ) : null}
-      </div>
+      {isDemoRefusal(refusal) ? (
+        <RefusedOnADemo onClose={onCancel} />
+      ) : (
+        <>
+          <ErrorLine message={refusal?.message ?? null} />
+          <div className="settings-modal-actions">
+            <button
+              type="button"
+              className="settings-btn"
+              onClick={onCancel}
+              disabled={busy}
+            >
+              Cancel
+            </button>
+            {service ? (
+              <button
+                type="button"
+                className="settings-btn settings-btn-hot"
+                onClick={() => void go()}
+                disabled={busy}
+              >
+                Go to {service}
+              </button>
+            ) : null}
+          </div>
+        </>
+      )}
     </SettingsModal>
   );
 }
@@ -315,24 +323,30 @@ export function ProvedDialog({
         ) : (
           <ProofField proof={proof} isUnasked />
         )}
-        <ErrorLine message={error} />
-        <div className="settings-modal-actions">
-          <button
-            type="button"
-            className="settings-btn"
-            onClick={onCancel}
-            disabled={busy}
-          >
-            {leave}
-          </button>
-          <button
-            type="submit"
-            className={`settings-btn settings-btn-${isDanger ? "danger" : "hot"}`}
-            disabled={busy || proof.slowed.wait > 0}
-          >
-            {sendLabel(proof.slowed.wait, action)}
-          </button>
-        </div>
+        {proof.isRefusedOnADemo ? (
+          <RefusedOnADemo onClose={onCancel} />
+        ) : (
+          <>
+            <ErrorLine message={error} />
+            <div className="settings-modal-actions">
+              <button
+                type="button"
+                className="settings-btn"
+                onClick={onCancel}
+                disabled={busy}
+              >
+                {leave}
+              </button>
+              <button
+                type="submit"
+                className={`settings-btn settings-btn-${isDanger ? "danger" : "hot"}`}
+                disabled={busy || proof.slowed.wait > 0}
+              >
+                {sendLabel(proof.slowed.wait, action)}
+              </button>
+            </div>
+          </>
+        )}
       </form>
     </SettingsModal>
   );
@@ -419,23 +433,27 @@ export function ProofDialog({
         />
         <ForgotIt proof={proof} />
         <SlowedLine slowed={proof.slowed} />
-        <div className="settings-modal-actions">
-          <button
-            type="button"
-            className="settings-btn"
-            onClick={onCancel}
-            disabled={busy}
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            className="settings-btn settings-btn-hot"
-            disabled={busy || proof.slowed.wait > 0}
-          >
-            {sendLabel(proof.slowed.wait, "Go on")}
-          </button>
-        </div>
+        {proof.isRefusedOnADemo ? (
+          <RefusedOnADemo onClose={onCancel} />
+        ) : (
+          <div className="settings-modal-actions">
+            <button
+              type="button"
+              className="settings-btn"
+              onClick={onCancel}
+              disabled={busy}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="settings-btn settings-btn-hot"
+              disabled={busy || proof.slowed.wait > 0}
+            >
+              {sendLabel(proof.slowed.wait, "Go on")}
+            </button>
+          </div>
+        )}
       </form>
     </SettingsModal>
   );

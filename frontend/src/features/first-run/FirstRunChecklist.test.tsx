@@ -276,6 +276,23 @@ describe("FirstRunChecklist", () => {
   }
   const block = () => document.querySelector(".key-block")!.textContent!;
 
+  it("says so when this became a demo meanwhile, and keeps the name", async () => {
+    serve({ "GET /api/settings": settings() });
+    renderChecklist([healthyVault("Recipes")]);
+    await screen.findByLabelText("Name of the key");
+    const answers = mockedApiFetch.getMockImplementation()!;
+    mockedApiFetch.mockImplementation(async (path, init) =>
+      init?.method === "PATCH"
+        ? json({ code: "demo_read_only", error: "No." }, 403)
+        : answers(path, init),
+    );
+    await connect("Codex", "123456");
+    expect(
+      await screen.findByText("This is a demo. Nothing can be changed here."),
+    ).toBeVisible();
+    expect(screen.getByLabelText("Name of the key")).toHaveValue("Codex");
+  });
+
   it("connects an agent that reads, and shows what to paste into each app", async () => {
     serve({
       "GET /api/settings": settings(),

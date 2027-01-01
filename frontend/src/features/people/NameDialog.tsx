@@ -1,7 +1,8 @@
 import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 
+import { isDemoRefusal } from "../../lib/nothingChanges";
 import { SettingsModal } from "../settings";
-import { ErrorLine, type Refusal } from "../signing-in";
+import { ErrorLine, RefusedOnADemo, type Refusal } from "../signing-in";
 
 /** What a name is for: the field the server names in a refusal, what an empty
  * one is told, and how it is sent. */
@@ -49,9 +50,7 @@ export function NameDialog({
   const { field: about, missing, kept } = NAMES[kind];
   const field = useRef<HTMLInputElement>(null);
   const [name, setName] = useState(initial);
-  const [error, setError] = useState<Pick<Refusal, "message" | "field"> | null>(
-    null,
-  );
+  const [error, setError] = useState<Refusal | null>(null);
   const [busy, setBusy] = useState(false);
 
   const submit = async (event: FormEvent) => {
@@ -64,13 +63,15 @@ export function NameDialog({
     const typed = name.trim();
     const refusal =
       typed === ""
-        ? { message: missing, field: about }
+        ? { code: null, message: missing, field: about }
         : // One they have already stays as it is.
           await run(typed === initial ? typed : kept(typed));
     setBusy(false);
     if (refusal) {
       setError(refusal);
-      field.current?.focus();
+      if (!isDemoRefusal(refusal)) {
+        field.current?.focus();
+      }
     }
   };
   const isAboutName = error?.field === about;
@@ -122,24 +123,30 @@ export function NameDialog({
           />
         </div>
         {children}
-        <ErrorLine message={error && !isAboutName ? error.message : null} />
-        <div className="settings-modal-actions">
-          <button
-            type="button"
-            className="settings-btn"
-            onClick={onCancel}
-            disabled={busy}
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            className="settings-btn settings-btn-hot"
-            disabled={busy}
-          >
-            {action}
-          </button>
-        </div>
+        {isDemoRefusal(error) ? (
+          <RefusedOnADemo onClose={onCancel} />
+        ) : (
+          <>
+            <ErrorLine message={error && !isAboutName ? error.message : null} />
+            <div className="settings-modal-actions">
+              <button
+                type="button"
+                className="settings-btn"
+                onClick={onCancel}
+                disabled={busy}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="settings-btn settings-btn-hot"
+                disabled={busy}
+              >
+                {action}
+              </button>
+            </div>
+          </>
+        )}
       </form>
     </SettingsModal>
   );

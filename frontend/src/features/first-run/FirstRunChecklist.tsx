@@ -8,6 +8,7 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 
+import { sayRefusal } from "../../lib/nothingChanges";
 import { KeyBlock, KeyName, NO_NAME, type MadeKey } from "../agent-keys";
 import { CONTEXTUAL_HELP, ContextualHelpLink } from "../help";
 import {
@@ -17,6 +18,7 @@ import {
   formatWhen,
 } from "../settings";
 import {
+  DemoRefusal,
   loadOwnPage,
   ProofField,
   sendLabel,
@@ -589,7 +591,11 @@ function ConnectForm({
         }}
       />
       <ProofField proof={proof} isUnasked />
-      {error ? <ErrorNotice message={error} /> : null}
+      {proof.isRefusedOnADemo ? (
+        <DemoRefusal />
+      ) : error ? (
+        <ErrorNotice message={error} />
+      ) : null}
       <div className="first-run-actions">
         <button
           type="submit"
@@ -662,7 +668,7 @@ function OptionalSwitch({
     const result = await save(!on);
     setBusy(false);
     if (result.ok) onSetup(result.value);
-    else setError(result.message);
+    else sayRefusal(result, setError);
   };
   return (
     <div className="first-run-update">

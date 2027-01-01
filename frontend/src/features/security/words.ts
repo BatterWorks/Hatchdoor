@@ -1,5 +1,10 @@
 import { isHiddenInDemo } from "../../lib/visiting";
-import { joinNames } from "../signing-in";
+import {
+  joinNames,
+  notesOpen,
+  whenPublic,
+  type PublicTime,
+} from "../signing-in";
 import {
   cameThroughProxy,
   HTTPS_ONLY,
@@ -274,19 +279,57 @@ const noHomeFolders = (report: SecurityReport): Check[] =>
       ]
     : [];
 
-/** The line about a public demo, always the last one. */
-const publicDemo = ({
-  public_demo: { on, person },
-}: SecurityReport): Check => ({
-  state: "choice",
-  title: on ? "This server is a public demo" : "Not a public demo",
-  summary: on
-    ? `Anyone can look around${person ? ` as ${person}` : ""}. Nobody can change anything.`
-    : person
-      ? `If it becomes one, visitors look around as ${person}.`
-      : "Everyone has to sign in.",
-  opens: "demo",
-});
+/** "earlier today", "until yesterday" or "until 20 December". */
+function untilWhen(moment: string, onDay: (moment: string) => string): string {
+  const daysAgo = (days: number) => {
+    const day = new Date();
+    day.setDate(day.getDate() - days);
+    return day.toDateString();
+  };
+  const day = new Date(moment).toDateString();
+  return day === daysAgo(0)
+    ? "earlier today"
+    : day === daysAgo(1)
+      ? "until yesterday"
+      : `until ${onDay(moment)}`;
+}
+
+/** What visitors got the last time, as the end of "anyone could". */
+function wasOpen(time: PublicTime): string {
+  const notes = notesOpen(time);
+  return time.person
+    ? `anyone could look around as ${time.person}`
+    : notes
+      ? `anyone could read ${notes}`
+      : "there were no notes to read";
+}
+
+/** The line about a public demo: the last one, and the first after a time it
+ * was one, until the reader looked at that. */
+function publicDemo(
+  { public_demo: { on, person, look_at: time } }: SecurityReport,
+  onDay: (moment: string) => string,
+): Check {
+  const opens = "demo";
+  if (time) {
+    return {
+      state: "look",
+      title: `This server was a public demo ${untilWhen(time.to, onDay)}`,
+      summary: `${whenPublic(time)}, ${wasOpen(time)}.`,
+      opens,
+    };
+  }
+  return {
+    state: "choice",
+    title: on ? "This server is a public demo" : "Not a public demo",
+    summary: on
+      ? `Anyone can look around${person ? ` as ${person}` : ""}. Nobody can change anything.`
+      : person
+        ? `If it becomes one, visitors look around as ${person}.`
+        : "Everyone has to sign in.",
+    opens,
+  };
+}
 
 /** Everything the page checks, what needs a look first. */
 export function checklist(
@@ -322,8 +365,13 @@ export function checklist(
     connections(report),
     outsideService(report),
     agents(report),
-    publicDemo(report),
+    publicDemo(report, onDay),
   ];
   const isLook = ({ state }: Check) => state === "look";
-  return [...checks.filter(isLook), ...checks.filter((each) => !isLook(each))];
+  const wasPublic = (check: Check) => isLook(check) && check.opens === "demo";
+  return [
+    ...checks.filter(wasPublic),
+    ...checks.filter((each) => isLook(each) && !wasPublic(each)),
+    ...checks.filter((each) => !isLook(each)),
+  ];
 }

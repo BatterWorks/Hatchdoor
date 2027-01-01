@@ -60,8 +60,8 @@ pub use removed_vaults::{
     give_vault_handler, removed_vaults_handler,
 };
 pub use security::{
-    pick_demo_person_handler, public_demo_handler, saw_security_handler, security_handler,
-    security_news_handler, sign_everyone_out_handler,
+    pick_demo_person_handler, public_demo_handler, saw_public_demo_handler, saw_security_handler,
+    security_handler, security_news_handler, sign_everyone_out_handler,
 };
 pub use settings::{get_settings_handler, patch_settings_handler};
 pub use sign_in_service::{

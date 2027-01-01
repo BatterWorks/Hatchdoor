@@ -101,6 +101,8 @@ Signing out another device, or changing your password or phone, asks for the cod
 
 After your password or your codes changed, or your password was added or removed, on another device, a new device signed in as you, somebody used a reset link for you, an admin removed your code, an account at a sign-in service was connected to your sign-in or removed from it, or an agent key of yours was made, changed or cancelled somewhere else, Hatchdoor opens with **Since you were last here**. Select **That was me** if you know about it. Select **That wasn't me** if you don't, and follow the steps. [[The security model#Your own page]] says what counts as a new device.
 
+After this server was a public demo, every admin reads there from when to when, and what visitors could look at: [[The security model#When the demo is switched off]].
+
 After an update from 2.x, whoever finished the setup first reads until when their agents can still use the password they shared: [[How to upgrade Hatchdoor#Give each agent its own key]].
 
 ## The setup checklist

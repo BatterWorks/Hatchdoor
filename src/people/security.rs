@@ -136,6 +136,9 @@ pub struct PublicDemo {
     pub on: bool,
     /// Whom visitors look around as.
     pub person: Option<String>,
+    /// The last time it was on, until the reader opened the page about it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look_at: Option<PublicTime>,
 }
 
 impl PeopleAccess {
@@ -193,21 +196,36 @@ impl PeopleAccess {
                 person: records
                     .demo_person()
                     .map(|person| person.sign_in_name.clone()),
+                look_at: self.demo_to_look_at(reader).cloned(),
             },
         })
     }
 
-    /// Whether something happened that this admin has not seen on the Security
-    /// page yet.
+    /// What this admin still has to see of a time this was a public demo. The
+    /// person whose view a demo shows can have some too, and visitors do not
+    /// hear of it.
+    fn demo_to_look_at<'a>(&self, reader: &'a Person) -> Option<&'a PublicTime> {
+        reader
+            .demo_to_look_at
+            .as_ref()
+            .filter(|_| !self.is_a_demo())
+    }
+
+    /// Whether the Security page has something this admin has not seen yet.
     pub fn has_security_news(&self, actor: &Actor) -> Result<bool, Refused> {
         let now = self.inner.clock.now();
         let on_file = self.on_file();
         let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
         records.admin_behind(&actor.into(), now)?;
         let reader = records.person_behind(actor, now)?;
-        let events = self.events(records);
+        Ok(self.demo_to_look_at(reader).is_some() || self.has_new_events(records, reader, now))
+    }
+
+    /// Whether something happened since this admin last opened the page.
+    fn has_new_events(&self, records: &Records, reader: &Person, now: SystemTime) -> bool {
         let now = written_time(now);
-        Ok(events.iter().any(|event| event.is_new_to(reader, &now)))
+        let events = self.events(records);
+        events.iter().any(|event| event.is_new_to(reader, &now))
     }
 
     /// This admin saw the page as it was at `as_of`, the moment
@@ -224,8 +242,14 @@ impl PeopleAccess {
                     message: "Send the as_of that came with the page.",
                 })?;
             // Nothing to write where nothing is new: every visit asks this.
-            if !people.has_security_news(&actor)? {
-                return Ok(());
+            {
+                let on_file = people.on_file();
+                let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
+                records.admin_behind(&(&actor).into(), now)?;
+                let reader = records.person_behind(&actor, now)?;
+                if !people.has_new_events(records, reader, now) {
+                    return Ok(());
+                }
             }
             people.change(Unsaved::Undone, |records| {
                 records.admin_behind(&(&actor).into(), now)?;

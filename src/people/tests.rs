@@ -1488,5 +1488,6 @@ pub(super) mod stand_in_service;
 mod token_from_2x;
 mod update_from_2x;
 mod vault_access;
+mod was_public;
 mod who_did_what;
 mod wrong_guesses;

@@ -278,10 +278,12 @@ const SURFACES = [
     paths: [
       "src/demo_answers.rs",
       "src/people/demo_person.rs",
+      "src/people/was_public.rs",
       "src/vault_management/public_demo.rs",
       "frontend/src/features/public-demo/",
     ],
     notes: [
+      `${GUIDES}/How to set up a public demo.md`,
       `${CONCEPTS}/The security model.md`,
       `${REFERENCE}/HTTP API reference.md`,
       `${REFERENCE}/Settings and environment variables reference.md`,

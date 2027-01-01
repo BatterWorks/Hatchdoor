@@ -597,6 +597,7 @@ test("a change to managing people names its guides", async () => {
 
 test("a change to what a public demo hides names the pages that promise it", async () => {
   const pages = [
+    "docs/user-vault/02 Guides/How to set up a public demo.md",
     "docs/user-vault/04 Concepts/The security model.md",
     "docs/user-vault/03 Reference/HTTP API reference.md",
     "docs/user-vault/03 Reference/Settings and environment variables reference.md",
@@ -604,6 +605,7 @@ test("a change to what a public demo hides names the pages that promise it", asy
   for (const file of [
     "src/demo_answers.rs",
     "src/people/demo_person.rs",
+    "src/people/was_public.rs",
     "src/vault_management/public_demo.rs",
     "frontend/src/features/public-demo/PublicDemoPage.tsx",
   ]) {
@@ -619,6 +621,7 @@ test("a change to what a public demo hides names the pages that promise it", asy
 
     const result = run(root);
     assert.equal(result.status, 1);
+    assert.match(result.stderr, /How to set up a public demo\.md/, file);
     assert.match(result.stderr, /The security model\.md/, file);
     assert.match(result.stderr, /HTTP API reference\.md/, file);
     assert.match(result.stderr, /Settings and environment variables/, file);

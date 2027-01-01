@@ -84,8 +84,7 @@ export const CONTEXTUAL_HELP = {
     topic: "Connecting a sign-in service",
   },
   publicDemo: {
-    page: "concepts/the-security-model",
-    heading: "a-public-demo",
+    page: "guides/how-to-set-up-a-public-demo",
     topic: "Setting up a public demo",
   },
   addHttps: {

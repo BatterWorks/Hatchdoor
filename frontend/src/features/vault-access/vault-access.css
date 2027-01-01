@@ -53,6 +53,11 @@
   margin: 0.9rem 0 0.4rem;
 }
 
+/* Under the row that adds someone, where a demo refuses it. */
+.vault-access-dialog .settings-notice-refused {
+  margin-top: 0.6rem;
+}
+
 .vault-access-add .settings-input {
   flex: 0 1 auto;
   width: auto;

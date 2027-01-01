@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { useNamesOf, type NoticedKey } from "../agent-keys";
@@ -17,7 +17,9 @@ import {
   type Notice,
   type OwnPage,
 } from "./ownPage";
-import { CHANGE_PASSWORD, isAStep, OWN_KEYS } from "./ownParts";
+import { CHANGE_PASSWORD, isAStep, OWN_KEYS, PUBLIC_DEMO } from "./ownParts";
+import { notesOpen, type PublicTime } from "./publicTime";
+import { WhenPublic } from "./WhenPublic";
 
 /** The way out of "That wasn't me", while it is being walked. */
 type Steps = {
@@ -121,6 +123,15 @@ export function SinceLastVisit({ children }: { children: ReactNode }) {
     );
   }
   const notices = page?.notices.filter(({ id }) => due?.includes(id)) ?? [];
+  const ofDemo = notices.filter(({ what }) => what === "public_demo");
+  if (ofDemo.length > 0) {
+    return (
+      <WasPublic
+        notices={ofDemo}
+        onShowDemo={() => void navigate(PUBLIC_DEMO)}
+      />
+    );
+  }
   const ofToken = notices.filter(({ what }) => what === "key_from_2x");
   if (ofToken.length > 0) {
     return (
@@ -216,6 +227,89 @@ function NewKeysNeeded({
           disabled={busy}
         >
           Go to my keys
+        </button>
+      </div>
+    </SettingsModal>
+  );
+}
+
+/** What visitors could look at while this server was a public demo. */
+function WhatWasOpen({ time }: { time: PublicTime }) {
+  const notes = notesOpen(time);
+  return time.person ? (
+    <>
+      Anyone with the address could look around as {time.person}, without
+      signing in. Nobody could change anything.
+    </>
+  ) : notes ? (
+    <>
+      Nobody was picked to look around as, so anyone with the address could read{" "}
+      <b>{notes}</b>. Nobody could change anything.
+    </>
+  ) : (
+    "Nobody was picked to look around as, and no Vault was on, so there was nothing to read."
+  );
+}
+
+/** For each admin, once this server is no public demo any more. Nobody did it
+ * to the reader's sign-in, so nothing asks whether it was them. */
+function WasPublic({
+  notices,
+  onShowDemo,
+}: {
+  notices: Notice[];
+  onShowDemo: () => void;
+}) {
+  const fine = useSettle(notices, true);
+  const showDemo = useSettle(notices, true, onShowDemo);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const busy = fine.busy || showDemo.busy;
+  const times = notices.flatMap(({ id, public_demo: time }) =>
+    time ? { ...time, id } : [],
+  );
+  return (
+    <SettingsModal
+      label="Since you were last here"
+      initialFocus={heading}
+      className="settings-modal-form own-dialog"
+    >
+      <h3 ref={heading} tabIndex={-1}>
+        Since you were last here
+      </h3>
+      {times.map((time) => (
+        <Fragment key={time.id}>
+          <p className="own-news">
+            This server was a <b>public demo</b> <WhenPublic time={time} />.
+          </p>
+          <p className="own-news">
+            <WhatWasOpen time={time} />
+          </p>
+        </Fragment>
+      ))}
+      {times.some(({ person }) => !person) ? (
+        <p className="own-news">
+          Didn't expect this? The switch is in the setup file on the server, so
+          someone who can reach that file turned it on.
+        </p>
+      ) : null}
+      {fine.error}
+      {showDemo.error}
+      <div className="settings-modal-actions">
+        <button
+          type="button"
+          className="settings-btn"
+          onClick={showDemo.settle}
+          disabled={busy}
+        >
+          What visitors could see
+        </button>
+        <button
+          type="button"
+          className="settings-btn settings-btn-hot"
+          onClick={fine.settle}
+          disabled={busy}
+        >
+          Fine
         </button>
       </div>
     </SettingsModal>
@@ -387,8 +481,8 @@ function NewsLine({ notice, before }: { notice: Notice; before?: Notice }) {
       </>
     );
   }
-  if (notice.what === "key_from_2x") {
-    // It has a dialog of its own.
+  if (notice.what === "key_from_2x" || notice.what === "public_demo") {
+    // They have dialogs of their own.
     return null;
   }
   const isThere =

@@ -110,6 +110,9 @@ pub struct OwnNotice {
     /// The outside sign-in service it is about.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
+    /// When this instance was a public demo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_demo: Option<PublicTime>,
     #[serde(flatten)]
     pub device: Device,
 }
@@ -232,6 +235,7 @@ impl PeopleAccess {
                     })
                 })
                 .filter(|notice| notice.what != NoticeOf::KeyFrom2x || token_ends.is_some())
+                .filter(|notice| notice.what != NoticeOf::PublicDemo || person.admin)
                 .map(|notice| OwnNotice {
                     id: notice.id.clone(),
                     what: notice.what,
@@ -245,6 +249,7 @@ impl PeopleAccess {
                         ..key
                     }),
                     service: notice.service.clone(),
+                    public_demo: notice.public_demo.clone(),
                     device: Device::of(&notice.from),
                 })
                 .collect(),
@@ -708,7 +713,9 @@ impl PeopleAccess {
                     if notice.on == here || !ids.contains(&notice.id) {
                         return true;
                     }
-                    if for_all {
+                    // How the instance was open says nothing about who holds this
+                    // device, so it is said once.
+                    if for_all || notice.what == NoticeOf::PublicDemo {
                         if mine && vouched_for && notice.what == NoticeOf::NewDevice {
                             theirs.push(notice.on.clone());
                         }

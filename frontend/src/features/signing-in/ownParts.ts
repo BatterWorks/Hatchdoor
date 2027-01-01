@@ -23,6 +23,9 @@ export const NEW_PHONE = "/settings?page=you&open=new-phone";
 /** The address of the reader's own agent keys. */
 export const OWN_KEYS = "/settings?page=you&open=keys";
 
+/** The address of the Public demo page, an admin's. */
+export const PUBLIC_DEMO = "/settings?page=security&open=demo";
+
 const KEY_PARTS: Part[] = ["keys", "new-key", "key"];
 
 /** Whether an address is one of the pages that "That wasn't me" leads to. */

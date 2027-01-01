@@ -14,6 +14,7 @@ import { apiFetch } from "../../api/api";
 import { CONTEXTUAL_HELP, type ContextualHelp, helpLinkName } from "../help";
 import { HelpContext } from "../help/useHelp";
 import { noteVisiting } from "../../lib/visiting";
+import { hearCornerCard } from "../../test/demo";
 import { refreshVaultCollection } from "../../vaults";
 import { VaultSettingsDetail, VaultSettingsIndex } from "./VaultSettingsIndex";
 import {
@@ -2024,6 +2025,18 @@ describe("VaultSettingsIndex — the creation flow entry point (#153)", () => {
 
 describe("for a visitor to a public demo (#1052)", () => {
   beforeEach(() => noteVisiting(true));
+  /** From now on, as a demo does. */
+  const refuse = () => {
+    const answer = mockedApiFetch.getMockImplementation()!;
+    mockedApiFetch.mockImplementation(async (input, init) =>
+      (init?.method ?? "GET") === "GET"
+        ? answer(input, init)
+        : new Response(
+            JSON.stringify({ code: "demo_read_only", message: "Refused." }),
+            { status: 403 },
+          ),
+    );
+  };
   afterEach(() => noteVisiting(false));
 
   it("says that the folder and the Git address of a Vault are hidden", async () => {
@@ -2055,6 +2068,7 @@ describe("for a visitor to a public demo (#1052)", () => {
   });
 
   it("sends a save whose Git address is hidden, for the server to refuse", async () => {
+    const corner = hearCornerCard();
     mockDetail(
       baseVault({
         type: "existing_git",
@@ -2063,6 +2077,7 @@ describe("for a visitor to a public demo (#1052)", () => {
         hidden_in_a_demo: ["repository_path", "repository_url"],
       }),
     );
+    refuse();
     render(
       <VaultSettingsDetail
         vaultId={VAULT_ID}
@@ -2079,6 +2094,10 @@ describe("for a visitor to a public demo (#1052)", () => {
         mockedApiFetch.mock.calls.some(([, init]) => init?.method === "PATCH"),
       ).toBe(true),
     );
+    // This page has no form to close, so the corner card says it (#1053).
+    await waitFor(() => expect(corner).toHaveBeenCalledOnce());
+    expect(screen.getByLabelText("Sync schedule in minutes")).toHaveValue(20);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("opens Add a Vault, with no list of folders and no field for a token", async () => {
@@ -2120,6 +2139,20 @@ describe("for a visitor to a public demo (#1052)", () => {
     );
     expect(dialog.getByText("hidden in a demo")).toBeVisible();
     expect(asked).toEqual([]);
+
+    // No folder can be picked, and the server says no all the same (#1053).
+    refuse();
+    fireEvent.change(dialog.getByLabelText("Vault name"), {
+      target: { value: "My notes" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Create Vault" }));
+    expect(
+      await dialog.findByText("This is a demo. Nothing can be changed here."),
+    ).toBeVisible();
+    expect(dialog.getByLabelText("Vault name")).toHaveValue("My notes");
+    expect(dialog.queryByRole("button", { name: "Create Vault" })).toBeNull();
+    fireEvent.click(dialog.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
 

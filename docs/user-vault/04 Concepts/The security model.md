@@ -134,7 +134,7 @@ An IPv6 visitor counts by the first half of their address, because one connectio
 - **Signing in** has the rule about the code and the longest sign-in.
 - **No outside sign-in service**, or the name of the one that is connected, is where you [[How to connect a sign-in service|connect one]]. It says how many people use it, and warns when no admin has a password.
 - **How people reach this server** shows the address that Hatchdoor sees you at, the [[#Where a visitor comes from|trusted proxy]] and [[#HTTPS|"HTTPS only"]].
-- **Not a public demo**, the last line, is where you [[#A public demo|pick the person]] visitors of a public demo would look around as.
+- **Not a public demo**, the last line, is where you [[How to set up a public demo#Pick whose view visitors get|pick the person]] visitors of a public demo would look around as. After the server was one, this line is the first and says until when, [[#When the demo is switched off|until you open it]].
 
 After an update from 2.x two more lines can be there: one while agents still use [[#The shared token from 2.x|the shared token]], with the day it stops, and one while the server has no [[Install Hatchdoor with Docker Compose#Add the people folder to an older install|people folder]].
 
@@ -422,16 +422,7 @@ What visitors see depends on the **demo person**, one person of the server whom 
 - **With a demo person** visitors see the whole app as that person does: the same Vaults, Settings, people and groups, sharing, agent keys and devices. Nothing on screen says that it is a demo.
 - **With nobody picked** visitors get the notes of every Vault that is on, also of Vaults that are shared with nobody. There is no Settings. Notes in a demoted folder are left out everywhere, and so is any file in one.
 
-### Set up a demo
-
-Use a server made for it, with invented people and Vaults that anyone may read.
-
-1. Add the people, Vaults and sharing you want to show, like on any other server.
-2. In **Settings** → **Security**, open **Not a public demo**. Under **Visitors look around**, press **Pick someone**. The form lists what visitors will see and what stays hidden for each person, before you save. Saving asks for the code from your phone. You can also name the person in the setup file with `HATCHDOOR_DEMO_PERSON`, by sign-in name, and that one wins.
-3. The page says it when this server would not start as a demo, and links to the place that fixes it.
-4. Add `HATCHDOOR_DEMO_MODE=true` to the setup file and restart.
-
-To change anything afterwards, take the line out, restart, sign in, and put it back when you are done. Everybody's sign-ins, keys and sharing are kept while the demo is on, and nobody can use them.
+[[How to set up a public demo]] has the steps. Use a server made for it, with invented people and Vaults that anyone may read. Everybody's sign-ins, keys and sharing are kept while the demo is on, and nobody can use them.
 
 ### What visitors never see
 
@@ -445,7 +436,7 @@ A demoted folder is no hiding place on a demo with a demo person. Its notes stay
 
 ### What else is different
 
-- **Every change is refused**, with `403 demo_read_only`, before Hatchdoor asks for a code. The buttons that change a note are not shown. Forms in Settings open, but nobody can type in a field for a password or a secret.
+- **Every change is refused**, with `403 demo_read_only`, before Hatchdoor asks for a code. The buttons that change a note are not shown. Forms in Settings open and can be filled in, except for a field for a password or a secret. The last step says "This is a demo. Nothing can be changed here." above the form's buttons, keeps what was typed and leaves only **Close**. In the **Share** window it says so under the row that adds someone. A change that takes one press, or that you save on a page which is no form of its own, such as a Vault's page, says the same in a card in the corner.
 - **No agent key works**, and an agent that tries is told that the server is a public demo.
 - **Plain HTTP works from everywhere**, because no password or key travels. **HTTPS only** still ends that. HTTPS is still the better choice: over plain HTTP a network in between can change what a visitor reads.
 - **The sign-in page is gone.** Its address leads to the front page, and so do those of the setup, invite and reset links.
@@ -465,6 +456,14 @@ Hatchdoor stops with the reason in its log, and publishes nothing, when the swit
 - the files that hold the people of the server are damaged or missing.
 
 An admin who removes the demo person is warned first. After that nobody is picked, so a demo would show the notes of every Vault.
+
+### When the demo is switched off
+
+Hatchdoor tells every admin that the server was public, in case somebody else turned the switch on. At their next visit, a message says from when to when, and as whom visitors looked around. If nobody was picked, it says that anyone could read the notes of all Vaults. Each admin sees it once.
+
+On top of **Settings** → **Security** a line says the same. It stays until that admin opens **Public demo**, which has the dates too.
+
+The time runs from the first start with the switch on until the demo stopped. A demo that was cut off, by a power cut for instance, could not note when it stopped, and counts as public until the next start without the switch. A restart that leaves the switch on and shows the same person does not begin a new time.
 
 ---
 

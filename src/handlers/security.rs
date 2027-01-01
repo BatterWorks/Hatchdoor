@@ -126,6 +126,14 @@ pub async fn public_demo_handler(
     }
 }
 
+/// `POST /api/v1/security/demo/seen`: the admin has that page in front of them.
+pub async fn saw_public_demo_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> Response {
+    done(state.people.looked_at_public_demo(&actor).await)
+}
+
 #[derive(Deserialize)]
 pub struct PickRequest {
     /// `null` for nobody.

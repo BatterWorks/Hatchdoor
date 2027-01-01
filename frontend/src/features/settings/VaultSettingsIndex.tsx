@@ -19,6 +19,7 @@ import {
 } from "../help";
 import { useRunningSave } from "../../hooks/useRunningSave";
 import { copyText } from "../../lib/clipboard";
+import { sayRefusal } from "../../lib/nothingChanges";
 import { isHiddenInDemo, useIsVisitor } from "../../lib/visiting";
 import type { VaultId, VaultSource, VaultSummary } from "../../types";
 import { useVaultCollection, useVaultProjection } from "../../vaults";
@@ -203,7 +204,10 @@ export function VaultSettingsIndex({
     setRecoveryFailures((old) => withoutKey(old, vaultId));
     const result = await recoverPausedVault(vaultId);
     if (result.ok) await loadVaults();
-    else setRecoveryFailures((old) => ({ ...old, [vaultId]: result.message }));
+    else
+      sayRefusal(result, (message) =>
+        setRecoveryFailures((old) => ({ ...old, [vaultId]: message })),
+      );
     setRecovering((old) => ({ ...old, [vaultId]: false }));
   };
 
@@ -644,6 +648,10 @@ export function VaultSettingsDetail({
   const setMessage = (text: string | null) =>
     setNotice(text === null ? null : { text, alert: false });
   const setFailure = (text: string) => setNotice({ text, alert: true });
+  /** Why a request was refused, `payload` being its answer. A demo's refusal
+   * goes to the corner card: this page has no form to close (#1053). */
+  const setRefusal = (payload: { code?: unknown }, text: string) =>
+    sayRefusal({ code: payload.code, message: text }, setFailure);
   const [confirmation, setConfirmation] = useState<{
     localHistory: boolean;
     /** Takes the registry revision to save against, or `null` for Cancel. */
@@ -948,7 +956,7 @@ export function VaultSettingsDetail({
         await Promise.all([refreshRevision(), refreshCollection()]);
         setFailure(conflictMessage);
       } else {
-        setFailure(failureText(raw, "This Vault could not be changed."));
+        setRefusal(raw, failureText(raw, "This Vault could not be changed."));
       }
       return false;
     }
@@ -1024,7 +1032,8 @@ export function VaultSettingsDetail({
         await refreshRevision();
         setFailure(SAVE_CONFLICT_MESSAGE);
       } else {
-        setFailure(
+        setRefusal(
+          disableResult.payload,
           disablePayload.message
             ? nothingChanged(disablePayload.message)
             : "Nothing changed — this Vault could not be paused for the edit.",
@@ -1161,7 +1170,7 @@ export function VaultSettingsDetail({
       if (result.vault) applyVaultState(result.vault);
       setMessage("This Vault is back.");
     } else {
-      setFailure(result.message);
+      setRefusal(result, result.message);
     }
     setBusy(false);
   };
@@ -1175,7 +1184,8 @@ export function VaultSettingsDetail({
       { method: "POST" },
     );
     if (!ok)
-      setFailure(
+      setRefusal(
+        payload,
         failureText(payload, "Could not start a Git turn for this Vault."),
       );
     // No re-read here: the refresh publishes the new record and the effect
@@ -1196,7 +1206,8 @@ export function VaultSettingsDetail({
     );
     if (ok) setMessage("Hatchdoor checked this Vault's folder again.");
     else
-      setFailure(
+      setRefusal(
+        payload,
         readFailureSentence(
           {
             code: typeof payload.code === "string" ? payload.code : null,
@@ -1224,7 +1235,8 @@ export function VaultSettingsDetail({
         "Publishing this Vault's side. The branch appears below once it is on the remote.",
       );
     else
-      setFailure(
+      setRefusal(
+        payload,
         failureText(payload, "Could not start publishing this Vault's side."),
       );
     await refreshCollection();

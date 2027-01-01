@@ -7,13 +7,15 @@
 //! what lets the What's new pop-up show what changed since the last version,
 //! and stay away from a fresh install (ADR-42). `last_agent` holds the name of
 //! the last MCP client that called a tool and when, so Settings can tell a
-//! working agent connection from a silent failure (#426). Further sections go
-//! through [`InstanceStateStore::section`] and
+//! working agent connection from a silent failure (#426). `was_public` holds
+//! when this instance was last a public demo, and whom to tell (ADR-63
+//! decision 13). Further sections go through [`InstanceStateStore::section`] and
 //! [`InstanceStateStore::write_section`], so nobody copies the write code.
 //!
 //! Like the Vault runtime state, this is bookkeeping. Losing it costs one
-//! What's new pop-up and the last agent record at most, so a missing or unreadable file reads as "no
-//! record" and never blocks startup.
+//! What's new pop-up, the last agent record and the word that the instance was
+//! public at most, so a missing or unreadable file reads as "no record" and
+//! never blocks startup.
 
 use std::collections::BTreeMap;
 use std::io::Write;

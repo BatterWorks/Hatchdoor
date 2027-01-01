@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 
 import { notifyUnauthorized } from "../../api/api";
+import { sayRefusal } from "../../lib/nothingChanges";
 import { isVisitor } from "../../lib/visiting";
 import {
   ChangeKey,
@@ -87,7 +88,11 @@ export function YourSignIn({
   // What the last change did stays until it is closed or the reader goes on.
   useEffect(() => () => say(null), []);
 
-  const goTo = (part: Part | null, keyId?: string) => {
+  const goTo = (
+    part: Part | null,
+    keyId?: string,
+    { replace = false }: { replace?: boolean } = {},
+  ) => {
     setArrival(null);
     say(null);
     setAsking(null);
@@ -97,7 +102,7 @@ export function YourSignIn({
         ...(part ? { open: part } : {}),
         ...(keyId ? { key: keyId } : {}),
       },
-      { state: { from: open } },
+      { state: { from: open }, replace },
     );
   };
   // A form goes back to the list it was opened from.
@@ -267,6 +272,8 @@ export function YourSignIn({
           <NewPhone
             page={page}
             onCancel={() => goTo(back)}
+            // Or the browser's Back would lead here again, and be sent on.
+            onRefused={() => goTo(back, undefined, { replace: true })}
             onDone={() => goTo(back)}
           />
         </SettingsPart>
@@ -478,7 +485,7 @@ function SignOut() {
     const refused = await signOut();
     setBusy(false);
     if (refused) {
-      setError(refused.message);
+      sayRefusal(refused, setError);
       return;
     }
     notifyUnauthorized();

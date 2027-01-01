@@ -67,6 +67,9 @@ pub struct DemoChoices {
     pub groups: Vec<String>,
     /// The name of the outside sign-in service.
     pub service: Option<String>,
+    /// The last time this instance was a demo. Never on a demo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_time: Option<PublicTime>,
 }
 
 /// Someone an admin can pick, with what visitors would see of them.
@@ -170,6 +173,8 @@ impl PeopleAccess {
     /// For the admin who picks one. `vaults` are the ones on the Vault list.
     pub fn demo_choices(&self, actor: &Actor, vaults: &[VaultId]) -> Result<DemoChoices, Refused> {
         let now = self.inner.clock.now();
+        // It reads the disk, so before the people are locked.
+        let last_time = self.last_public_time();
         let on_file = self.on_file();
         let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
         records.admin_behind(&actor.into(), now)?;
@@ -212,6 +217,7 @@ impl PeopleAccess {
                 .map(|each| each.name.clone())
                 .collect(),
             service: (records.service.as_ref()).map(|service| service.name.clone()),
+            last_time,
         })
     }
 

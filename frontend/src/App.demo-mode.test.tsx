@@ -3,6 +3,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { VaultApp as App } from "./App";
+import { sayNothingChanges } from "./lib/nothingChanges";
 import { noteVisiting } from "./lib/visiting";
 import { lastSignedInAs, readSession } from "./features/signing-in/signInApi";
 import { discoveryResponse, healthyVault } from "./test/fixtures/vaults";
@@ -170,6 +171,20 @@ describe("Demo mode (#152)", () => {
     expect(
       screen.queryByRole("heading", { name: /settings/i }),
     ).not.toBeInTheDocument();
+  });
+
+  it("says in the corner card that a demo changes nothing, when a page asks for it (#1053)", async () => {
+    mockDemoInstance({ sign_in_name: "nora", admin: true });
+    render(
+      <MemoryRouter initialEntries={[`/v/${VAULT_ID}/n/home`]}>
+        <App startupStatus={{ state: "ready" }} onRetryModelSetup={() => {}} />
+      </MemoryRouter>,
+    );
+    await screen.findByRole("heading", { level: 2, name: "Home" });
+    act(() => sayNothingChanges());
+    expect(
+      screen.getByText("This is a demo. Nothing can be changed here."),
+    ).toBeVisible();
   });
 
   it("opens Settings for a visitor who looks around as somebody, once that is known (#1052)", async () => {
