@@ -906,10 +906,10 @@ export function NotePage({
   // `pagehide` listeners in the order they were added, capture or not.
   const openFieldRef = useRef<(() => void) | null>(null);
   // State too, so that the page is drawn again when the field closes (#1071).
-  const [fieldOpen, setFieldOpen] = useState(false);
+  const [propertyFieldOpen, setPropertyFieldOpen] = useState(false);
   const handleFieldOpen = useCallback((handOver: (() => void) | null) => {
     openFieldRef.current = handOver;
-    setFieldOpen(handOver !== null);
+    setPropertyFieldOpen(handOver !== null);
   }, []);
 
   // Writing can end while somebody types. The editor and autosave stay until
@@ -924,7 +924,7 @@ export function NotePage({
     (!demoMode &&
       !autosaveDemoRefusal &&
       wroteInRef.current === noteKey &&
-      (inlineDirty || isEditing || editorFocused || fieldOpen));
+      (inlineDirty || isEditing || editorFocused || propertyFieldOpen));
   const mayOnlyRead = !mayWrite && activeVault?.access?.level === "read";
   const accessEnded =
     !noteMoved &&
@@ -992,8 +992,8 @@ export function NotePage({
   /** The server said the slug names no note: ask who is at the opened path,
    * again if it was asked before. */
   const flagSavingEnded = useCallback((why: SavingEnded) => {
-    // The refs at once: an answer to `lookAgainAfterRefusal` can be there
-    // before the page is drawn.
+    // The refs at once: the answer to what `handleSavingEnded` asks can be
+    // there before the page is drawn.
     if (why === "access") {
       accessLostRef.current = true;
       setAccessLost(true);
@@ -1060,6 +1060,10 @@ export function NotePage({
       // deleted: saving can carry on from the version just read.
       if (noteMovedRef.current) {
         setNoteMoved(false);
+        if (editingRef.current) {
+          // What a Save in Source was told of the other note (#1071).
+          setEditorError(null);
+        }
       }
       return read;
     },
@@ -1305,6 +1309,16 @@ export function NotePage({
     [adoptDiskVersion, cancelDraftWrite, dropOwnDraft, vaultId, writer],
   );
 
+  /** Once text that was refused can be saved: what was typed in place is sent
+   * again, and Source's waits for its Save. */
+  const sendRefusedText = useCallback(() => {
+    if (editingRef.current) {
+      setEditorError(null);
+    } else {
+      autosaveRef.current?.retry(latestContentRef.current);
+    }
+  }, []);
+
   // Whether the note being edited, in Source or in place, differs on disk
   // from the version its save is checked against. A failed read says nothing
   // either way: the save itself is still refused when the note moved on.
@@ -1351,6 +1365,7 @@ export function NotePage({
         await sourceSaveRef.current?.catch(() => {});
       }
       if (
+        !onScreenRef.current ||
         noteKey !== currentNoteKeyRef.current ||
         editingRef.current !== inSource
       ) {
@@ -1399,50 +1414,69 @@ export function NotePage({
       // that was refused can be sent again, and the server says which.
       if (addressEmptyRef.current) {
         setAddressEmpty(false);
-        if (inSource) {
-          setEditorError(null);
-        } else {
-          autosaveRef.current?.retry(latestContentRef.current);
-        }
+        sendRefusedText();
       }
     } catch {
       // Unreachable for now; the next revision asks again.
     }
-  }, [flagSavingEnded, noteKey, notePath, tookSameText]);
+  }, [flagSavingEnded, noteKey, notePath, sendRefusedText, tookSameText]);
 
   const saveWithAccessBack = useCallback(() => {
-    if (!accessLostRef.current) {
-      return;
+    if (accessLostRef.current) {
+      accessLostRef.current = false;
+      setAccessLost(false);
+      sendRefusedText();
     }
-    accessLostRef.current = false;
-    setAccessLost(false);
-    if (editingRef.current) {
-      setEditorError(null);
-    } else {
-      autosaveRef.current?.retry(latestContentRef.current);
-    }
-  }, []);
+  }, [sendRefusedText]);
 
-  /** A save was refused because its writer lost the Vault, or may only read it.
-   * Both can be over before that answer arrives, and the page has heard so by
-   * then, so it looks once for itself (#1071). Once until the next news of the
-   * Vaults: a server that says yes and refuses is not asked for ever. */
-  const lookAgainAfterRefusal = useCallback(
+  /** Takes a save's refusal that says why no later one can land. That can be
+   * over before the answer arrives, and the page has heard so by then, so it
+   * looks once for itself (#1071). Once until the next news of the Vaults: a
+   * server that says yes and refuses is not asked for ever. */
+  const handleSavingEnded = useCallback(
     async (why: SavingEnded) => {
-      if (why === "note" || askedAfterRefusalRef.current) {
+      flagSavingEnded(why);
+      if (why === "note") {
+        // Text typed in place is sent again by the clock.
+        if (editingRef.current) {
+          await flagIfChangedOnDisk();
+        }
+        return;
+      }
+      if (askedAfterRefusalRef.current) {
         return;
       }
       askedAfterRefusalRef.current = true;
-      if (why === "vault") {
-        await flagIfChangedOnDisk();
+      const allowed = await getWriteCapabilities(vaultId).then(
+        ({ enabled }) => enabled,
+        (error) => (isVaultNotFoundError(error) ? false : null),
+      );
+      if (
+        allowed === false ||
+        // Nobody could say. A save of text typed in place finds out, and is
+        // sent again by the clock; Source has none to send.
+        (allowed === null && editingRef.current) ||
+        !onScreenRef.current ||
+        noteKey !== currentNoteKeyRef.current
+      ) {
         return;
       }
-      const answer = await getWriteCapabilities(vaultId).catch(() => null);
-      if (answer?.enabled && noteKey === currentNoteKeyRef.current) {
+      if (why === "access") {
         saveWithAccessBack();
+      } else if (addressEmptyRef.current) {
+        addressEmptyRef.current = false;
+        setAddressEmpty(false);
+        sendRefusedText();
       }
     },
-    [flagIfChangedOnDisk, noteKey, saveWithAccessBack, vaultId],
+    [
+      flagIfChangedOnDisk,
+      flagSavingEnded,
+      noteKey,
+      saveWithAccessBack,
+      sendRefusedText,
+      vaultId,
+    ],
   );
 
   // Ctrl+S or ⌘S while writing in place saves now. The page saves by itself
@@ -1627,7 +1661,8 @@ export function NotePage({
   ]);
 
   // Text refused because the reader could only read is sent again once they
-  // may write, and not at every change of the collection meanwhile.
+  // may write, and not at every change of the collection meanwhile. Any such
+  // news also lets the next refusal, for a Vault that went too, be looked into.
   useEffect(() => {
     askedAfterRefusalRef.current = false;
     if (mayWrite) {
@@ -2047,8 +2082,7 @@ export function NotePage({
         return;
       }
       if (why) {
-        flagSavingEnded(why);
-        void lookAgainAfterRefusal(why);
+        void handleSavingEnded(why);
         return;
       }
       if (onDemoRefusal?.(error)) {
@@ -2058,9 +2092,8 @@ export function NotePage({
       }
     },
     [
-      flagSavingEnded,
+      handleSavingEnded,
       holdDraftIfGone,
-      lookAgainAfterRefusal,
       onDemoRefusal,
       openPathAtRender,
       slug,
@@ -2108,6 +2141,9 @@ export function NotePage({
     ],
   );
 
+  // Once the slug names another note nothing is sent by it; the text stays
+  // in the editor and in the draft filed under this note's path (#627).
+  const autosaveEnabled = inlineEditingEnabled && !noteMoved;
   const autosave = useNoteAutosave({
     // Each note gets its own autosave: a reply for the note just left never
     // moves this one's hash or stops its saving (#658).
@@ -2115,9 +2151,7 @@ export function NotePage({
     noteId,
     saves: noteSaves,
     baseHash: note?.content_hash ?? "",
-    // Once the slug names another note nothing is sent by it; the text stays
-    // in the editor and in the draft filed under this note's path (#627).
-    enabled: inlineEditingEnabled && !noteMoved,
+    enabled: autosaveEnabled,
     save: async (nextContent, expectedHash) => {
       const sentFor = noteKey;
       if (sentFor === currentNoteKeyRef.current) {
@@ -2582,6 +2616,15 @@ export function NotePage({
     }
     resumeOwedRef.current = false;
   }, [noteMoved, note, inlineEditingEnabled]);
+
+  // Text handed to autosave while it was off waits there, as what was typed
+  // before Source opened can (#1071). After the effect above, which sends it
+  // itself where the address was another note's.
+  useEffect(() => {
+    if (autosaveEnabled) {
+      autosaveRef.current?.flushNow();
+    }
+  }, [autosaveEnabled]);
 
   // Hold off the service worker's own reload while an edit is in the air
   // (#330). A nightly build activates and reloads the page with no prompt, and
@@ -3553,8 +3596,7 @@ export function NotePage({
           "This note's address now opens a different note, so nothing was saved.",
         );
       } else if (saveEndedBy) {
-        flagSavingEnded(saveEndedBy);
-        void lookAgainAfterRefusal(saveEndedBy);
+        void handleSavingEnded(saveEndedBy);
         setEditorError(
           saveEndedBy === "note"
             ? "There is no note at this address any more, so nothing was saved. Your text is still here."

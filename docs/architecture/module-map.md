@@ -7583,23 +7583,26 @@ reports no blur for a field it removes, so `PropertyInput` commits a changed
 value from a layout effect's cleanup, and `NoteProperties` is keyed by the note
 key so that this runs in the render that changes the note. On `beforeunload`,
 `pagehide` and a hidden tab the page asks the open field for its value
-(through the function `NoteProperties`' `onFieldOpen` gave it, `null` once the
-field has closed, which also ends editing where writing ended meanwhile, #1071), from listeners registered ahead of its own others and
+(through the function that `NoteProperties`' `onFieldOpen` gave it), from listeners registered ahead of its own others and
 autosave's, since Chrome runs them in that order whatever their capture flag,
 and the field stays open; `onChange`'s `fieldOpen` says so, and the
 page then lets autosave's idle pause hold it, which its unload send picks up.
+`onFieldOpen(null)` says that the field closed: when writing ended meanwhile and
+nothing is unsaved, the reading view shows at once (#1071).
 The page puts a property edit over the editor's newest body, not over `note`'s.
 When the slug names no note, by a save or a read refused with `note_not_found`,
 `addressEmpty` asks the same `findNoteAtPath` lookup (#974): another slug gives the
 **Open it** notice, no note gives one that says so with no **Try again** and
 stops the clock's retries, and no answer keeps the generic notice, where Source
 says so and offers another look. The next revision that finds a note at the
-address sends text typed in place again, or clears Source's notice. A save refused
-with `vault_not_found` or `vault_access_too_low` can be answered after the Vault
-or the access is back, so the page then looks once for itself
-(`lookAgainAfterRefusal`, #1071): it reads the note again, or asks
-`write-capabilities`, and does the same when it may save. It does not look again
-before the next revision or change of write mode. Closing
+address sends text typed in place again, or clears Source's notice. The reason
+for a refusal can be over before the refusal arrives, so `handleSavingEnded` looks
+once for itself (#1071). After `vault_not_found` or `vault_access_too_low` it asks
+`write-capabilities`, and when the page may save it sends text typed in place again
+or clears Source's notice. When nobody can say, text typed in place is sent all the
+same, and the clock's retries go on. These two share one look, until the next
+revision, change of write mode or note. After `note_not_found` Source reads the
+note again, and text typed in place is left to the clock. Closing
 Source without saving leaves unsaved text typed in place, and its draft, alone. Source
 beside the page's own saves (#990): it opens on unsaved text typed in place
 rather than on a stored draft, its base hash follows a save only over the hash
@@ -7675,7 +7678,8 @@ opened, overall and per Vault.
 Vault condition, read escalation), `NotePage.place.test.tsx` (#855, #884, #985),
 `NotePage.draft-target.test.tsx` (text typed just before leaving a note, #901),
 `NotePage.property-leave.test.tsx` and `NotePage.gone.test.tsx` (a property
-typed just before leaving, and typing in a deleted note, #974),
+typed just before leaving, and typing in a deleted note, #974, and saving that
+stops or starts again, #1071),
 `NotePage.source-base.test.tsx` (Source beside the page's own saves, #990, and
 which text gets a draft, #1000, with uploads, tabs and saves that come late,
 #1006, reads that do, #1008, and text another tab saved already, #1010),

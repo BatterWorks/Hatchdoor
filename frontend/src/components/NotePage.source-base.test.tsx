@@ -2468,6 +2468,34 @@ describe("a read answered after the page got its own text (#1008)", () => {
     },
   );
 
+  // Hiding the tab takes the waiting text out of the save's queue (#1071).
+  it.each([false, true])(
+    "sends text that waited behind Source, when a save failed: %s",
+    async (fails) => {
+      const server = serve();
+      open();
+      const release = hold(server);
+      await type("Mine.\n");
+      await type("Mine, and on.\n");
+      press("Source");
+      const hidden = vi
+        .spyOn(document, "visibilityState", "get")
+        .mockReturnValue("hidden");
+      fireEvent(document, new Event("visibilitychange"));
+      hidden.mockRestore();
+      server.refuse = fails ? 503 : null;
+      await release();
+      server.refuse = null;
+      press("Cancel");
+      if (fails) {
+        press("Try again");
+      }
+      await waitFor(() => expect(server.content).toBe("Mine, and on.\n"));
+      await heardOfSave();
+      expect(server.writes).toEqual(["Mine.\n", "Mine, and on.\n"]);
+    },
+  );
+
   it("sends it once Source is closed, when Source was open by then", async () => {
     const server = serve();
     const { giveBack } = await lendAddress(server);
