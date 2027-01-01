@@ -393,7 +393,7 @@ impl PeopleAccess {
                 Live::FromServer(_) => {
                     let reset = Entry {
                         actor: EntryActor::SERVER,
-                        way_in: ON_THE_SERVER,
+                        way_in: ON_THE_SERVER.into(),
                         ..act.entry(Action::ResetLinkUsed, here)
                     };
                     (reset, (NoticeOf::PasswordResetFromServer, None))

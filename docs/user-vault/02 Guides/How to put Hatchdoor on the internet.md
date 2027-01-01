@@ -152,7 +152,6 @@ Caddy gets the certificate by itself, renews it, and sends `http://` visitors on
            location / {
                set $hatchdoor http://hatchdoor:42824;
                proxy_pass $hatchdoor;
-               proxy_buffering off;
                proxy_set_header Host $http_host;
                proxy_set_header X-Forwarded-For $remote_addr;
                proxy_set_header X-Forwarded-Proto $scheme;
@@ -266,20 +265,18 @@ This recipe names Hatchdoor in a file and not with labels. For labels Traefik ne
 5. Choose **Hosts** → **Proxy Hosts** → **Add Proxy Host**.
 6. Fill in the **Details** tab: `notes.example.com` under **Domain Names**, `http` as the **Scheme**, `hatchdoor` as the **Forward Hostname / IP** and `42824` as the **Forward Port**.
 7. On the **SSL** tab, choose **Request a new Certificate** and turn on **Force SSL**.
-8. On the tab with the gear wheel, type these two lines:
+8. On the tab with the gear wheel, type this line:
 
    ```nginx
-   proxy_buffering off;
    set_real_ip_from unix:;
    ```
 
 9. Press **Save**. The certificate can take a minute.
 
-Hatchdoor sees each visitor at their own address. Three settings here are easy to skip, and each matters:
+Hatchdoor sees each visitor at their own address. Two settings here are easy to skip, and both matter:
 
 - **Force SSL.** Nginx Proxy Manager passes on what a visitor claims about using HTTPS. With this switch on, the claim makes no difference.
 - **`set_real_ip_from unix:;`** Without it, anyone on your home network can claim to come from any address.
-- **`proxy_buffering off;`** Without it, an open page does not notice changes that are made elsewhere.
 
 ## Cloudflare Tunnel
 

@@ -80,6 +80,30 @@ pub fn give_up_download(repository: &Path) -> io::Result<()> {
     }
 }
 
+/// Whether `repository` is as [`prepare`] left it: no download has written a
+/// file there, and nobody else has put anything in it.
+pub fn is_untouched(repository: &Path, vault_subdirectory: Option<&Path>) -> bool {
+    let mut folder = repository.to_path_buf();
+    let mut subfolders = vault_subdirectory.into_iter().flat_map(Path::components);
+    loop {
+        let made = subfolders.next();
+        let is_ours = |name: &OsStr| {
+            made.is_some_and(|made| made.as_os_str() == name)
+                || (folder == repository && name == ".git")
+        };
+        let Ok(mut inside) = fs::read_dir(&folder) else {
+            return false;
+        };
+        if !inside.all(|entry| entry.is_ok_and(|entry| is_ours(&entry.file_name()))) {
+            return false;
+        }
+        match made {
+            Some(made) => folder.push(made),
+            None => return is_to_download(repository),
+        }
+    }
+}
+
 /// Remove what [`prepare`] made in `repository`, and what an unfinished
 /// download added to it. Any other file stays, and so does the folder then.
 pub fn discard(repository: &Path, vault_subdirectory: Option<&Path>) -> io::Result<()> {

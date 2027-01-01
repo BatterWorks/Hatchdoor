@@ -231,14 +231,15 @@ pub(crate) fn free_place(home: &Path, name: &str) -> Result<PathBuf, HomeFolderE
     }
 }
 
-/// Make that folder.
-pub(crate) fn make_folder(home: &Path, name: &str) -> Result<PathBuf, HomeFolderError> {
-    let place = free_place(home, name)?;
-    fs::create_dir(&place).map_err(|error| match error.kind() {
-        io::ErrorKind::AlreadyExists => HomeFolderError::Taken(name.to_string()),
+/// Make the folder `place`, which [`free_place`] picked.
+pub(crate) fn make_folder(place: &Path) -> Result<(), HomeFolderError> {
+    let (home, name) = (place.parent().unwrap_or(place), place.file_name());
+    fs::create_dir(place).map_err(|error| match error.kind() {
+        io::ErrorKind::AlreadyExists => {
+            HomeFolderError::Taken(name.unwrap_or_default().to_string_lossy().into_owned())
+        }
         _ => HomeFolderError::failed(error, home),
-    })?;
-    Ok(place)
+    })
 }
 
 /// Whether a Vault at `root` leaves no room for home folders in `place`: it is

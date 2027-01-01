@@ -90,6 +90,7 @@ that production inventory are still checked for stale paths and duplicates.
 - `src/clock.rs`
 - `src/config.rs`
 - `src/startup.rs`
+- `src/to_the_end.rs` (work that goes on when its caller hangs up)
 - `src/vault_runtime.rs`
 - `src/vault_runtime/tests.rs`
 - `src/model_setup.rs`
@@ -1155,9 +1156,11 @@ checks.
 **Owned paths:**
 
 - `src/vault_registry.rs`
+- `src/vault_registry/adding.rs`
 - `src/vault_registry/moving.rs`
 - `src/vault_registry/removed.rs`
 - `src/vault_registry/tests.rs`
+- `src/vault_registry/unfinished.rs`
 - `src/vault_migration.rs` (the registry's startup step)
 
 **Public contract:** `DEFAULT_VAULT_REGISTRY_PATH`, the startup step
@@ -1311,7 +1314,15 @@ changes it. `with_folder` keeps a folder from every other Vault as long. `take_o
 `forget_move`, `forget_move_along`, `moves_under_way`), for the next start of a server that
 stopped halfway. Its `Purpose` says why: a gift to somebody else, or a clone set aside for
 another Git address (#1073), noted through `PendingEdit::note_move` while the edit has the
-write lock. A Vault has one such record at a time.
+write lock. A Vault has one such record at a time. `adding.rs` notes in `vaults-being-added.json`,
+a private file too, a Vault that is being added and one that an edit makes a clone (#1077):
+who owns it, its entry for the activity record and the folder made for it, as an
+`AddUnderWay`. `note_add` comes before that folder is made and before the list is saved,
+`forget_add`, or `forget_made` after an edit, once the people files have it, and
+`adds_under_way` is for the next start, which puts a note it cannot read aside
+(`set_adds_aside`).
+`add_as` is `add` with an ID from `new_vault_id`, which the note needs before the list has
+the Vault. `unfinished.rs` reads and writes both files.
 
 **Coordination paths:** `src/lib.rs` exports the boundary; `src/server.rs` and
 `src/app_state.rs` construct and retain it; `/data/state` deployment
@@ -1551,6 +1562,7 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/tests/other_peoples_vaults.rs`
 - `src/people/tests/own_page.rs`
 - `src/people/tests/own_vaults.rs`
+- `src/people/tests/saved_changes.rs`
 - `src/people/tests/security.rs`
 - `src/people/tests/demo_person.rs`
 - `src/people/tests/was_public.rs`
@@ -1560,6 +1572,7 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/tests/service_without_a_password.rs`
 - `src/people/tests/sign_in_service.rs`
 - `src/people/tests/stand_in_service.rs`
+- `src/people/tests/stopped_adds.rs`
 - `src/people/tests/stopped_moves.rs`
 - `src/people/tests/update_from_2x.rs` (with the records 2.5.0, 2.8.0 and 2.12.0 left on disk, in a folder beside it)
 - `src/people/tests/wrong_guesses.rs`
@@ -1581,7 +1594,7 @@ instance `list`, `add_person`, `invite_again`, `rename`, `set_admin`,
 for an invite link `check_invite` and `join`, for a reset link `check_reset`,
 `prove_for_reset` and `finish_reset`, and for access to Vaults `vaults_of`,
 `vaults_of_agent`, `vaults_of_a_visitor`, `share_vault`,
-`stop_sharing_vault`, `own_added_vault`, `note_clone`, `cloned_into`, `owner_of`,
+`stop_sharing_vault`, `own_added_vault` (with `finish_add` for the next start, from what `VaultAccess::adding` said, #1077), `note_clone`, `cloned_into`, `owner_of`,
 `ready_to_own`, `give_vault`, `vault_removed`, `vault_came_back` and
 `vault_files_deleted`, `vault_forgotten`, for groups `add_group`,
 `rename_group`, `remove_group`, `put_in_group` and `take_out_of_group`, and for home
@@ -1688,7 +1701,7 @@ step that saves the password. `one_time_link.rs` holds what an invite and a rese
 link share. A notice says which admin was behind it (`by`), and an entry in the
 activity record can name the server in place of a person (`EntryActor`).
 
-`circles.rs` (#1044) is the one reader of `activity.jsonl`. `activity` answers a
+`circles.rs` (#1044) is the one reader of `activity.jsonl` for a person. `activity` answers a
 `Circle` for a person: everything for an admin, the entries about a Vault they own
 now, or those about themselves. It decides with the records of the moment, hides what
 names a Vault the reader does not see, and leaves out where somebody else was. No
@@ -1840,7 +1853,7 @@ authentication, `src/handlers/people.rs`, `src/handlers/own_page.rs`,
 `src/handlers/transfer.rs`, `src/settings.rs` and `src/mcp/` (`Agent`, its `VaultAccess`, and in
 `mcp/tools/managing.rs` the changes to people, groups and keys).
 
-**Consumed dependencies:** `clock::Clock`, `home_folders::HomeFolders`, `InstanceStateStore` (the `people`,
+**Consumed dependencies:** `clock::Clock`, `home_folders::HomeFolders`, `vault_registry` (`VaultId`, and `AddedBy` for an add that a start has to finish), `InstanceStateStore` (the `people`,
 `environment_settings`, `sign_in_rules`, `sign_in_service`, `wrong_guesses` and `was_public` sections), `arrival` (`is_home`, `network_of`), `runtime_config` (`ConfigSnapshot`, which settings the environment pins and the rules for
 signing in, and `RuntimeConfig`, read again in the step that follows a save), `auth::constant_time_eq`, `folder_listing::is_plain_name` and
 `instance_state::is_invisible_format` for the sign-in name,
@@ -2243,9 +2256,9 @@ default does, there is no people folder. `people_folder` answers `Ready`, `Missi
 `TakenBy` the Vaults that are where it goes, or `Unknown` while the Vault list cannot be
 read, asked of the disk each time. `setup_to_add` is the line or two an operator adds to
 the setup file. `home` is the path of one home folder and makes it when it is not there,
-`make_home` makes one for a new person, and `free_place` and `make_folder` pick and make
-the folder of a new Vault in it, under ADR-44's rule for a name. `takes_a_home` says
-whether a folder is the people folder, holds it or is a home folder, which no Vault may be.
+`make_home` makes one for a new person, `free_place` picks the
+folder of a new Vault in it, under ADR-44's rule for a name, and `make_folder` makes that.
+`takes_a_home` says whether a folder is the people folder, holds it or is a home folder, which no Vault may be.
 
 `folder_move::move_folder` moves a whole folder along a `Route` and gives back a
 `MovedFolder`. Between two mounts it copies to `.hatchdoor-copying-<random>`, reads the copy
@@ -2262,7 +2275,7 @@ moved, as from an empty clone in its old place, and the record then says so. `de
 `keep_empty`, for a Vault that is the mount itself.
 
 **Consumers:** People and access (`homes.rs`), Vault collection management
-(`placing.rs`, `removed_and_given.rs`), Git synchronization (`folder_move`, for a clone it
+(`adding.rs`, `placing.rs`, `removed_and_given.rs`), Git synchronization (`folder_move`, for a clone it
 sets aside), and `src/server.rs`, which builds `HomeFolders`.
 
 **Consumed dependencies:** the Vault collection registry's `load` and
@@ -3379,6 +3392,7 @@ backend checks.
 **Owned paths:**
 
 - `src/vault_management.rs`
+- `src/vault_management/adding.rs`
 - `src/vault_management/described_source.rs`
 - `src/vault_management/placing.rs`
 - `src/vault_management/public_demo.rs`
@@ -3498,8 +3512,27 @@ subscriber's `CollectionNews`, which leaves out what they do not see. `finish_se
 `come_back_from_service`, `sign_in_after_service` (a setup through the outside service, #1048)
 and `remove_person` need the Vault list. `remove_person`, `set_admin`, `add_person`,
 `rename_person`, `add_group` and `change_group` (with its `GroupChange`, #1040) have open
-pages read the Vaults, the people and the groups again, so a door calls these and not
+pages read the Vaults, the people and the groups again, and `change_agent_key` and
+`cancel_agent_key` have agents read their tools again, so a door calls these and not
 `PeopleAccess` for them.
+
+What follows a saved change runs to its end whoever is listening (#1077): `create`, `edit`,
+`set_enabled`, `disconnect`, `share`, `stop_sharing`, `bring_back`, `give_away`, `delete_files`,
+`remove_person`, `set_admin`, `add_person`, `rename_person`, `add_group`, `change_group`,
+`change_agent_key` and `cancel_agent_key` save and follow up in a task of their own
+(`to_the_end`). `set_enabled`, `disconnect`, a `bring_back` that is undone and a `create` that is
+undone hold a `Leaving` from before the save until the running collection has let go of the
+Vault. An edit, a gift or a deletion waits for that in `VaultCollectionRuntime::wait_for_retired`.
+A gift turns the Vault off itself and holds none: it has the Vault in the registry (`hold`).
+
+A Vault's owner is saved after the Vault is, so `begin_add` (`adding.rs`) notes first who that
+is and which folder is about to be made, and `settle_stopped_adds` ends at the start of the
+server what a kill left. The Vault gets its owner and its entry, and a folder that no Vault
+uses goes when nothing but Hatchdoor's empty clone is in it. An add by an agent whose key had
+ended by then is undone, unless somebody put something in the folder that was made for it. Of a
+folder that was there nobody can tell, so that Vault goes to the removed ones. A Vault with no
+note stays as it is, so one nobody owns any more does
+too.
 
 Since #1041 a caller names where a Vault is with a `DescribedSource`, the registry's
 `VaultSource` with two differences: `new_folder` asks for an empty folder, and the paths of
@@ -3521,7 +3554,7 @@ server what `give_away`, or an edit that sets a clone aside, left half done when
 A clone that Hatchdoor made and that keeps its new folder after a stopped gift is noted there
 as such (`PeopleAccess::note_clone_moved`, #1073). A move or
 a deletion holds the Vault in the registry, takes it out of the running collection, moves
-or deletes, and changes the record last. It runs in a task of its own, so a caller that
+or deletes, and changes the record last. A caller that
 goes away leaves no folder between two places. What cannot be moved whole is refused for
 both: part of a repository the operator made, a folder that holds another Vault or is inside one, and one
 that holds a folder of Hatchdoor's own.
@@ -3535,14 +3568,14 @@ gain a Git schedule entry that disconnect never deactivates (#325).
 management tools reached it by calling handler functions with hand-built axum
 extractors and decoding the HTTP response body. No wire shape changed.
 
-**Consumed dependencies:** `VaultRegistryStore::{load, add, edit_prepared,
+**Consumed dependencies:** `VaultRegistryStore::{load, new_vault_id, add_as, note_add, forget_add, forget_made, adds_under_way, edit_prepared,
 enable, disable, disconnect, remove, removed, bring_back, forget_removed, take_off, hold,
 settle, note_move, forget_move, forget_move_along, moves_under_way}`, `PendingEdit::note_move`,
-`home_folders`, `folder_move`, `git::home_clone`, `git::{retire_managed_checkout,
+`to_the_end`, `home_folders`, `folder_move`, `git::home_clone`, `git::{retire_managed_checkout,
 retire_home_clone, put_clone_back}` and
 `git::config::{author_defaults, resolve_commit_identity}`, `VaultCollectionRuntime::{snapshot,
 reconcile_and_reconstruct_and_wait_for_mutation_boundary, runtime,
-notify_definition_changed, notify_access_changed, changed_since,
+notify_definition_changed, notify_access_changed, changed_since, begin_leaving, wait_for_retired,
 subscribe_revisions}`, `PeopleAccess` and `VaultAccess`,
 `ManagedGitScheduler::{sync_now, retry_now, polling_clock}`,
 `vault_runtime_state::{format_timestamp, VaultRuntimeStateStore}` (the store only at the start of
@@ -3554,13 +3587,13 @@ for the mount rule, and `AppState`'s composed handles including `demo_mode` and
 
 **Consumers:** `handlers/vaults.rs` and `handlers/removed_vaults.rs` (every `/api/v1/vaults`
 and `/api/v1/removed-vaults` route),
-`handlers/people.rs`, `handlers/people_page.rs` and `handlers/groups.rs` (the changes to
-people and groups), and
+`handlers/people.rs`, `handlers/people_page.rs`, `handlers/groups.rs` and
+`handlers/agent_keys.rs` (the changes to people, groups and agent keys), and
 `mcp/tools/read.rs` (`list_vaults`, `create_vault`, `edit_vault`,
 `enable_vault`, `disable_vault`, `disconnect_vault`, `sync_vault`,
 `retry_vault`, `publish_recovery_branch`, `refresh_vault`) and `mcp/tools/managing.rs`
 (`share_vault`, `stop_sharing_vault`, `give_vault`, `list_removed_vaults`,
-`bring_back_vault`, and the changes to people and groups).
+`bring_back_vault`, and the changes to people, groups and agent keys).
 `POST /api/v1/vaults/{vault_id}/recovery-branch` and `publish_recovery_branch`
 pair onto `publish_recovery` the same way. `POST /api/v1/vaults/{vault_id}/refresh` and
 the `refresh_vault` MCP tool (#228) are the same single call onto `refresh`,

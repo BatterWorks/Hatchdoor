@@ -18,9 +18,12 @@ use std::time::Duration;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+mod adding;
 mod moving;
 mod removed;
+mod unfinished;
 
+pub(crate) use adding::{AddUnderWay, AddedBy, FirstContent, MadeFolder};
 pub(crate) use moving::{MoveUnderWay, Purpose};
 pub(crate) use removed::HeldVault;
 pub use removed::RemovedVault;
@@ -883,7 +886,12 @@ impl VaultRegistryStore {
             let Some(name) = name.to_str() else {
                 continue;
             };
-            let ours = [file_name, removed::REMOVED_FILE, moving::MOVING_FILE];
+            let ours = [
+                file_name,
+                removed::REMOVED_FILE,
+                moving::MOVING_FILE,
+                adding::ADDING_FILE,
+            ];
             if !ours
                 .iter()
                 .any(|written| is_temporary_registry_name(name, written))
@@ -923,9 +931,31 @@ impl VaultRegistryStore {
         expected_revision: u64,
         definition: NewVaultDefinition,
     ) -> Result<VaultRegistrySnapshot, VaultRegistryError> {
+        self.add_as(Self::new_vault_id()?, expected_revision, definition)
+    }
+
+    pub(crate) fn new_vault_id() -> Result<VaultId, VaultRegistryError> {
+        VaultId::generate().map_err(|error| {
+            VaultRegistryError::Storage(format!("could not generate Vault ID: {error}"))
+        })
+    }
+
+    /// [`Self::add`] with an ID from [`Self::new_vault_id`], for whoever has to
+    /// know it before the Vault is on the list.
+    pub(crate) fn add_as(
+        &self,
+        vault_id: VaultId,
+        expected_revision: u64,
+        definition: NewVaultDefinition,
+    ) -> Result<VaultRegistrySnapshot, VaultRegistryError> {
         let VaultRegistryState::Ready(current) = self.load()? else {
             return Err(VaultRegistryError::RecoveryRequired);
         };
+        if current.vaults.contains_key(&vault_id) {
+            return Err(VaultRegistryError::Storage(
+                "the ID of a new Vault is in use".to_string(),
+            ));
+        }
         let name = normalize_vault_name(definition.name)?;
         ensure_free_name(&current.vaults, None, &name)?;
         refuse_a_git_folder(&definition.source)?;
@@ -933,14 +963,6 @@ impl VaultRegistryStore {
         // Again, now that no link hides it.
         refuse_a_git_folder(&source)?;
         self.ensure_outside_instance_state(&source)?;
-        let vault_id = loop {
-            let candidate = VaultId::generate().map_err(|error| {
-                VaultRegistryError::Storage(format!("could not generate Vault ID: {error}"))
-            })?;
-            if !current.vaults.contains_key(&candidate) {
-                break candidate;
-            }
-        };
         let vault_path = canonical_or_normalized(&self.source_vault_path(vault_id, &source));
         self.ensure_no_path_overlap(&current.vaults, vault_id, &vault_path)?;
         let exclude_patterns = normalize_exclude_patterns(definition.exclude_patterns)?;
@@ -1339,6 +1361,13 @@ impl VaultRegistryStore {
             PreparedEditError::Registry(error) => error,
             PreparedEditError::Prepare(never) => match never {},
         })
+    }
+
+    /// Keep everybody else from writing the list and the files beside it.
+    fn lock_the_list(&self) -> Result<std::sync::MutexGuard<'_, ()>, VaultRegistryError> {
+        self.write_lock
+            .lock()
+            .map_err(|_| VaultRegistryError::LockPoisoned)
     }
 
     /// [`Self::commit`], with the changes a definition makes on disk done

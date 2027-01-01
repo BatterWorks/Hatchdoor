@@ -28,8 +28,8 @@ use crate::people::{
 use crate::settings::{self, PatchSettingsRequest, SettingsRefusal};
 use crate::vault_error::VaultOperationError;
 use crate::vault_management::{
-    GroupChange, SharingRefused, VaultCollectionManagement, add_group, add_person, change_group,
-    remove_person, rename_person,
+    GroupChange, SharingRefused, VaultCollectionManagement, add_group, add_person,
+    cancel_agent_key, change_agent_key, change_group, remove_person, rename_person,
 };
 
 const AT_MANAGE: [&str; 3] = ["list_people", "share_vault", "stop_sharing_vault"];
@@ -312,15 +312,13 @@ pub(super) async fn dispatch(
                 vaults: args.vaults,
                 ends_at: args.ends_at,
             };
-            let people = &state.people;
-            let changed = people.change_key(by, args.person_id, args.key_id, change, None, caller);
-            done(keys_changed(&state, changed.await))
+            let key = (args.person_id, args.key_id);
+            done(change_agent_key(&state, by, key, change, None, caller).await)
         }
         "cancel_agent_key" => {
             let args: KeyArgs = parse(name, arguments)?;
-            let people = &state.people;
-            let cancelled = people.cancel_key(by, args.person_id, args.key_id, caller);
-            done(keys_changed(&state, cancelled.await))
+            let key = (args.person_id, args.key_id);
+            done(cancel_agent_key(&state, by, key, caller).await)
         }
         "give_vault" => {
             let args: GiveVaultArgs = parse(name, arguments)?;
@@ -424,11 +422,6 @@ fn link(config: &McpConfig, made: &OneTimeLink) -> results::OneTimeLinkResult {
         link: made.at(config.link_base().unwrap_or_default()),
         ends_at: made.ends_at.clone(),
     }
-}
-
-/// An agent whose key changed or ended looks at its tools again.
-fn keys_changed(state: &AppState, changed: Result<(), Refused>) -> Result<(), Refused> {
-    changed.inspect(|()| state.tell_agents())
 }
 
 fn answer<T: serde::Serialize>(outcome: Result<T, Refused>) -> Result<Value, JsonRpcFailure> {

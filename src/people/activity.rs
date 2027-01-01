@@ -3,6 +3,7 @@
 //! `activity.jsonl` in the state folder, one JSON object per line, only ever
 //! added to. Every entry is also a log line. Wrong guesses are not in it.
 
+use std::borrow::Cow;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
@@ -14,57 +15,57 @@ use super::agent_keys::{KeyLevel, KeyVaults};
 pub const ACTIVITY_FILE: &str = "activity.jsonl";
 
 /// One action. The names in it are the ones of that day.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Entry {
     pub at: String,
     pub action: Action,
     /// Who did it.
     pub actor: EntryActor,
     /// Whom an admin did it to.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub person: Option<EntryPerson>,
     /// Which Vault it was about.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vault: Option<EntryVault>,
     /// Which group it was about, or was done through.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<EntryGroup>,
     /// Which agent key it was about, by the name it had before.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<EntryKey>,
     /// Which outside sign-in service it was about, by its name of then.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
     /// What the person or group can do with that Vault from then on, or the
     /// most the key can do.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<KeyLevel>,
     /// What that was before.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub earlier_level: Option<KeyLevel>,
     /// What that person, Vault, group or key is called from then on, at a rename.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_name: Option<String>,
     /// Which settings of the instance or of the Vault got another value,
     /// without the value.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings: Vec<String>,
-    pub way_in: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    pub way_in: Cow<'static, str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
     /// The devices that this signed out: the actor's other ones, or those of
     /// the person it was done to.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signed_out: Vec<SignedOut>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SignedOut {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
 }
 
@@ -166,16 +167,17 @@ pub enum Action {
 }
 
 /// Who did something: a person, one of their agents, an agent with the token of
-/// 2.x, or whoever ran a command on the server.
-#[derive(Clone, Debug, Serialize)]
+/// 2.x, or whoever ran a command on the server. An entry is read back as the
+/// first of these that it fits.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum EntryActor {
-    Person(EntryPerson),
     Agent {
         #[serde(flatten)]
         person: EntryPerson,
         key: EntryKey,
     },
+    Person(EntryPerson),
     /// An agent nobody can say the person of: the token of 2.x was everybody's.
     KeyAlone {
         key: EntryKey,
@@ -204,34 +206,34 @@ impl EntryActor {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EntryPerson {
     pub person_id: String,
     pub sign_in_name: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EntryVault {
     pub vault_id: String,
     /// Missing when the Vault list could not be read.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EntryGroup {
     pub group_id: String,
     pub name: String,
 }
 
 /// An agent key, and what it reaches when the entry is about the key itself.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EntryKey {
     pub key_id: String,
     pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vaults: Option<KeyVaults>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ends_at: Option<String>,
 }
 
@@ -373,7 +375,7 @@ pub fn log(entry: &Entry) {
         service = entry.service.as_deref(),
         level = entry.level.map(tracing::field::debug),
         settings = (!entry.settings.is_empty()).then(|| entry.settings.join(", ")),
-        way_in = entry.way_in,
+        way_in = &*entry.way_in,
         address = entry.address.as_deref().unwrap_or("unknown"),
         device = entry.device.as_deref().unwrap_or("unknown"),
         signed_out = entry.signed_out.len(),

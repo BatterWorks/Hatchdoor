@@ -249,14 +249,13 @@ An instance that anyone can reach is protected by HTTPS, by a code from a phone 
    - **On the same computer, not in a container:** at `127.0.0.1:42824`. The `ports` line stays as this guide has it.
    - **In a container:** at `hatchdoor:42824`, once both containers are on the same Docker network.
    - **On another computer:** at this computer's address. Open the port for it first: [[#Optional: expose Hatchdoor to your LAN]].
-2. Have it send `X-Forwarded-For` and `X-Forwarded-Proto`. Caddy and Traefik do so by themselves. So does Nginx Proxy Manager, but it needs [[How to put Hatchdoor on the internet#Nginx Proxy Manager|three settings of its own]]. An upload that takes longer than a minute also needs the `readtimeout` line from [[How to put Hatchdoor on the internet#Traefik|the Traefik recipe]]. Plain nginx needs these lines in the `location` block. The last two let attachments over 1 MB through, and let an open page notice changes made elsewhere:
+2. Have it send `X-Forwarded-For` and `X-Forwarded-Proto`. Caddy and Traefik do so by themselves. So does Nginx Proxy Manager, but it needs [[How to put Hatchdoor on the internet#Nginx Proxy Manager|two settings of its own]]. An upload that takes longer than a minute also needs the `readtimeout` line from [[How to put Hatchdoor on the internet#Traefik|the Traefik recipe]]. Plain nginx needs these lines in the `location` block. The last one lets attachments over 1 MB through:
 
    ```nginx
    proxy_set_header Host $http_host;
    proxy_set_header X-Forwarded-For $remote_addr;
    proxy_set_header X-Forwarded-Proto $scheme;
    client_max_body_size 50m;
-   proxy_buffering off;
    ```
 
 3. Tell Hatchdoor which address the proxy comes from, in `.env`, and run `docker compose up -d`. For a proxy on another computer that is its address. For one in a container on the same Docker network, give the range of that network, which `docker network inspect <network>` shows under `Subnet`, because a container can get another address after a restart:

@@ -1585,7 +1585,7 @@ impl Entry {
             at: written_time(now),
             action,
             actor,
-            way_in,
+            way_in: way_in.into(),
             person: None,
             vault: None,
             group: None,

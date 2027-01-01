@@ -6,44 +6,19 @@ use crate::folder_move::Route;
 use crate::git::{HomeClone, RetiredCheckout, home_clone};
 use crate::home_folders::{self, HomeFolderError};
 use crate::vault_registry::{
-    MoveUnderWay, Purpose, normalize_structural_source, same_source_identity,
+    FirstContent, MadeFolder, MoveUnderWay, Purpose, normalize_structural_source,
+    same_source_identity,
 };
 
-/// The source a new Vault is listed with, and the folder made for it.
+/// The source a new Vault is listed with, and the folder to make for it first
+/// ([`VaultCollectionManagement::begin_add`]).
 pub(super) struct Placed {
     pub source: VaultSource,
     pub made: Option<MadeFolder>,
 }
 
-/// A folder Hatchdoor just made for a Vault that is not on the list yet.
-pub(super) struct MadeFolder {
-    pub path: PathBuf,
-    /// Whether it waits for a download from Git, and the subfolder of it the
-    /// Vault is in.
-    pub clone: Option<Option<PathBuf>>,
-}
-
-impl MadeFolder {
-    /// The Vault was not added after all. Whatever somebody put in the folder
-    /// meanwhile stays, and the folder with it.
-    pub fn take_back(&self) {
-        let emptied = match &self.clone {
-            Some(subdirectory) => home_clone::discard(&self.path, subdirectory.as_deref()),
-            None => Ok(()),
-        };
-        if let Err(error) = emptied.and_then(|()| std::fs::remove_dir(&self.path)) {
-            error!(
-                folder = %self.path.display(),
-                %error,
-                "could not remove the folder made for a Vault that was not added"
-            );
-        }
-    }
-}
-
-impl VaultCollectionManagement<'_> {
-    /// Where the Vault goes that `asked` describes, making the folder when it
-    /// is to have a new one.
+impl VaultCollectionManagement {
+    /// Where the Vault goes that `asked` describes.
     pub(super) fn place(
         &self,
         name: &str,
@@ -52,14 +27,14 @@ impl VaultCollectionManagement<'_> {
         match asked {
             DescribedSource::NewFolder {} => {
                 let home = self.state.people.home_of(&self.access);
-                let made = home
-                    .and_then(|home| home_folders::make_folder(&home, name.trim()))
+                let path = home
+                    .and_then(|home| home_folders::free_place(&home, name.trim()))
                     .map_err(|error| self.home_error(error))?;
                 Ok(Placed {
-                    source: VaultSource::Local { path: made.clone() },
+                    source: VaultSource::Local { path: path.clone() },
                     made: Some(MadeFolder {
-                        path: made,
-                        clone: None,
+                        path,
+                        holds: FirstContent::Nothing,
                     }),
                 })
             }
@@ -138,16 +113,14 @@ impl VaultCollectionManagement<'_> {
             }
             Err(error) => return Err(self.home_error(error)),
         };
-        let path = home_folders::make_folder(&home, name.trim())
-            .map_err(|error| self.home_error(error))?;
+        let path =
+            home_folders::free_place(&home, name.trim()).map_err(|error| self.home_error(error))?;
         let made = MadeFolder {
             path: path.clone(),
-            clone: Some(vault_subdirectory.clone()),
+            holds: FirstContent::Clone {
+                vault_subdirectory: vault_subdirectory.clone(),
+            },
         };
-        if let Err(error) = home_clone::prepare(&path, vault_subdirectory.as_deref()) {
-            made.take_back();
-            return Err(internal_error(error.to_string(), None));
-        }
         Ok(Placed {
             source: VaultSource::ExistingGit {
                 repository_path: path,

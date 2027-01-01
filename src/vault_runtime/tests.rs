@@ -5207,3 +5207,24 @@ fn a_missing_managed_folder_says_whether_its_repository_was_downloaded() {
         assert_eq!(activation_error().detail, None);
     }
 }
+
+/// The list has a Vault off before the collection knows. Whoever waits for its
+/// last work is not let through in between, and another Vault is not held up.
+#[tokio::test]
+async fn whoever_waits_for_a_vault_that_leaves_waits_for_each_change_that_takes_it_out() {
+    let vaults = VaultCollectionRuntime::new();
+    let id = || VaultId::generate().expect("an ID");
+    let (leaves, stays) = (id(), id());
+    let moment = std::time::Duration::from_millis(50);
+    let first = vaults.begin_leaving(leaves);
+    let second = vaults.begin_leaving(leaves);
+    let waits = vaults.wait_for_retired(leaves);
+    tokio::pin!(waits);
+    let other = tokio::time::timeout(moment, vaults.wait_for_retired(stays));
+    assert!(other.await.is_ok());
+    for leaving in [first, second] {
+        assert!(tokio::time::timeout(moment, &mut waits).await.is_err());
+        drop(leaving);
+    }
+    assert!(tokio::time::timeout(moment, &mut waits).await.is_ok());
+}

@@ -593,7 +593,7 @@ impl From<&Agent> for EntryKey {
 
 impl Records {
     /// Who presents `key`, while it works and its person is here.
-    fn agent_of(&self, key: &KeyOnFile, now: SystemTime) -> Option<Agent> {
+    pub(super) fn agent_of(&self, key: &KeyOnFile, now: SystemTime) -> Option<Agent> {
         let person = key.person_id.as_deref().and_then(|id| self.person(id));
         self.key_works(key, now).then(|| Agent {
             key_id: Arc::from(key.id.as_str()),

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::activity::{EntryGroup, EntryVault};
 use super::agent_keys::KeyOnFile;
 use super::*;
-use crate::vault_registry::VaultId;
+use crate::vault_registry::{AddedBy, VaultId};
 
 /// What a grant lets someone do with a Vault.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -409,12 +409,8 @@ impl PeopleAccess {
         chose_the_folder: bool,
     ) -> Result<(), Refused> {
         self.change_access(access, move |records, act| {
-            if let Who::Known(by @ Doer::Agent { agent, .. }) = act.who {
-                records.adds_vaults(by, act.now)?;
-                if chose_the_folder {
-                    records.chooses_folders(by, act.now)?;
-                }
-                records.reach_added(agent, vault.id);
+            if let Who::Known(by) = act.who {
+                records.take_in_added(by, vault.id, chose_the_folder, act.now)?;
             }
             let owner = act.who.adds_for(records);
             if owner.is_some() || cloned_into.is_some() {
@@ -425,6 +421,63 @@ impl PeopleAccess {
             Ok(vec![act.entry(Action::VaultAdded, &vault, Named::Nobody)])
         })
         .await
+    }
+
+    /// [`Self::own_added_vault`] at the start of the server, for a Vault that
+    /// was saved by one that stopped before it got there. It is as if that had
+    /// done it: an agent adds nothing with a key that had ended by then.
+    pub(crate) fn finish_add(
+        &self,
+        vault_id: VaultId,
+        added_by: &AddedBy,
+        cloned_into: Option<PathBuf>,
+        chose_the_folder: bool,
+    ) -> Result<(), Refused> {
+        let entry: Entry = serde_json::from_value(added_by.entry.clone())
+            .map_err(|error| Refused::Failed(error.to_string()))?;
+        let then = files::read_time(&entry.at)
+            .ok_or_else(|| Refused::Failed("no time it was added at".to_string()))?;
+        // The entry is written last, yet it can be there although the disk then
+        // failed and the owner was taken back.
+        let is_recorded = self.says_it_was_added(vault_id)?;
+        self.change(Unsaved::Undone, |records| {
+            let on_file = records.vault(vault_id);
+            let has_an_owner = on_file.is_some_and(|vault| vault.owner.is_some());
+            if let Some(key_id) = &added_by.agent_key
+                && !(is_recorded && has_an_owner)
+            {
+                let key = records.keys.iter().find(|key| key.id == *key_id);
+                let agent = key.and_then(|key| records.agent_of(key, then));
+                let taken_in = agent.ok_or(Refused::KeyEnded).and_then(|agent| {
+                    let most = KeyLevel::Admin;
+                    let by = Doer::Agent { agent, most };
+                    records.take_in_added(&by, vault_id, chose_the_folder, then)
+                });
+                // What is on the record was allowed.
+                if !is_recorded {
+                    taken_in?;
+                }
+            }
+            let is_here = |id: &&String| records.person(id).is_some_and(Person::is_here);
+            let owner = added_by.owner.as_ref().filter(is_here).cloned();
+            if owner.is_some() || cloned_into.is_some() {
+                let on_file = records.vault_mut(vault_id);
+                on_file.owner = on_file.owner.take().or(owner);
+                on_file.cloned_into = cloned_into.or(on_file.cloned_into.take());
+            }
+            Ok(if is_recorded { Vec::new() } else { vec![entry] })
+        })
+    }
+
+    fn says_it_was_added(&self, vault_id: VaultId) -> Result<bool, Refused> {
+        let Some(state_dir) = &self.inner.state_dir else {
+            return Ok(false);
+        };
+        let entries = activity::read(state_dir).map_err(Refused::Failed)?;
+        let vault_id = vault_id.to_string();
+        Ok(entries.iter().any(|entry| {
+            entry["action"] == "vault_added" && entry["vault"]["vault_id"] == *vault_id
+        }))
     }
 
     /// Hatchdoor cloned a repository into this folder for a Vault that was
@@ -902,6 +955,25 @@ impl VaultAccess {
         self.people.inner.clock.now()
     }
 
+    /// What [`PeopleAccess::own_added_vault`] is about to say of this Vault,
+    /// for [`PeopleAccess::finish_add`].
+    pub(crate) fn adding(&self, vault: &NamedVault) -> Result<AddedBy, Refused> {
+        let now = self.now();
+        let act = AccessAct {
+            who: &self.who,
+            from: &self.from,
+            now,
+        };
+        let entry = act.entry(Action::VaultAdded, vault, Named::Nobody);
+        let on_file = self.people.on_file();
+        Ok(AddedBy {
+            owner: (on_file.records.as_ref()).and_then(|records| self.who.adds_for(records)),
+            agent_key: self.agent().map(|agent| agent.key_id().to_string()),
+            entry: serde_json::to_value(entry)
+                .map_err(|error| Refused::Failed(error.to_string()))?,
+        })
+    }
+
     /// The entry for something about no Vault that whoever asks did.
     pub(super) fn entry(&self, action: Action, now: SystemTime) -> Entry {
         let act = AccessAct {
@@ -1125,6 +1197,26 @@ impl Records {
             Some(key) if key.vaults != KeyVaults::Every => Err(Refused::TokenFrom2xIsLimited),
             _ => Ok(()),
         }
+    }
+
+    /// What an agent adds joins the Vaults of its key, while that key may add
+    /// it. Anyone else was asked before.
+    fn take_in_added(
+        &mut self,
+        by: &Doer,
+        vault_id: VaultId,
+        chose_the_folder: bool,
+        now: SystemTime,
+    ) -> Result<(), Refused> {
+        let Doer::Agent { agent, .. } = by else {
+            return Ok(());
+        };
+        self.adds_vaults(by, now)?;
+        if chose_the_folder {
+            self.chooses_folders(by, now)?;
+        }
+        self.reach_added(agent, vault_id);
+        Ok(())
     }
 
     /// The key of whoever does it, when that is the token of 2.x.
