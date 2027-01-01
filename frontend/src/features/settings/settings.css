@@ -74,6 +74,8 @@
 
 .settings-btn,
 .settings-mini {
+  /* Some are named after a person. */
+  max-width: 100%;
   font-family: var(--font-display);
   font-variation-settings:
     "wdth" 92,
@@ -166,6 +168,17 @@
 
 /* ── layout ─────────────────────────────────────────────────────────────── */
 
+/* A name or a path is the operator's own text, and one long word in it made a
+   page wider than its column (#1078). Such a word breaks in every page and
+   dialog of Settings. `break-word` and not `anywhere`, which also lets a
+   column shrink to one letter and so broke ordinary labels. A flex or grid
+   item that holds such a word needs a `max-width` or `min-width: 0` too: it is
+   as wide as its longest word otherwise, and nothing is left to break. */
+.settings-layout,
+.settings-modal {
+  overflow-wrap: break-word;
+}
+
 .settings-layout {
   display: grid;
   /* 17rem, not 15: the index carries Vault names now, and each one may end in
@@ -221,6 +234,9 @@
   /* The slot's ink is smaller than the name's, so matched tops read as the
      slot sitting high. */
   margin-top: 0.12rem;
+}
+.settings-index .settings-vault-index-item .settings-index-title {
+  min-width: 0;
 }
 .settings-vault-index-item[data-paused="true"] {
   color: var(--muted);
@@ -307,8 +323,14 @@
   border-bottom: 1px solid var(--rule-strong);
 }
 
+/* "Make a key for" somebody, whose name can be 40 letters long. */
+.settings-label-row .settings-mini {
+  min-width: 0;
+  white-space: normal;
+}
+
 .settings-label-row .settings-group-label {
-  flex: 1;
+  flex: 1 0 auto;
   margin: 0;
   padding: 0;
   border: 0;
@@ -426,7 +448,7 @@
    out of the two-column default. It is the only console left since #183
    retired the instance-wide Settings console that used both columns. */
 .settings-git-console {
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .settings-console-cell {
@@ -472,6 +494,7 @@
 }
 
 .settings-console-strip p {
+  max-width: 100%;
   margin: 0;
   font-size: 0.82rem;
   line-height: 1.5;
@@ -489,6 +512,7 @@
 }
 
 .settings-console-files {
+  max-width: 100%;
   margin: 0.5rem 0 0;
   padding-left: 1.1rem;
   font-family: var(--font-mono);
@@ -502,7 +526,9 @@
    under the file list and takes the strip's full width, like it. */
 .settings-console-recovery {
   flex-basis: 100%;
+  max-width: 100%;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2);
   justify-items: start;
 }
@@ -571,6 +597,9 @@
   letter-spacing: 0.04em;
   font-size: 0.95rem;
   margin: 0;
+  /* A Vault's page is titled with its name, in a line that shrinks no further
+     than its longest word otherwise. */
+  overflow-wrap: anywhere;
 }
 
 .settings-sec-blurb {
@@ -578,6 +607,8 @@
   color: var(--muted);
   margin: 0.5rem 0 0;
   max-width: 52ch;
+  /* As the title above it. */
+  overflow-wrap: anywhere;
 }
 
 .settings-sec-actions {
@@ -860,19 +891,24 @@
   gap: 0.4rem;
 }
 
+/* The label keeps room for itself and the value stands at the right of it. A
+   value too long for what is left goes under the label instead, where it has
+   the whole width: side by side, a long path took the label's room and was
+   drawn over it (#1078). Both may shrink and break anywhere, or a repository
+   address makes the page wider than a phone's screen (#844). */
 .settings-plaque-row {
-  display: grid;
-  /* Both columns may shrink: a long repository address in the second one
-     never wrapped, and on a phone it pushed the whole page 70px wider than
-     the screen (#844). */
-  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
-  gap: 1rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 1rem;
   align-items: baseline;
   border-bottom: 1px solid var(--rule);
   padding-bottom: 0.35rem;
 }
 
 .settings-plaque dt {
+  flex: 1 1 9rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 0.84rem;
   display: flex;
   gap: 0.5rem;
@@ -887,11 +923,11 @@
 }
 
 .settings-plaque dd {
+  min-width: 0;
   margin: 0;
   font-family: var(--font-mono);
   font-size: 0.8rem;
   overflow-wrap: anywhere;
-  text-align: right;
 }
 
 .settings-plaque-why {
@@ -1001,6 +1037,11 @@
   min-width: 0;
 }
 
+/* A name that opens its page is a button, as wide as its longest word. */
+.settings-line .settings-row-label .settings-link {
+  overflow-wrap: anywhere;
+}
+
 .settings-line .settings-row-help {
   margin-top: 0.15rem;
   max-width: 40rem;
@@ -1057,6 +1098,7 @@
 
 .settings-notice.is-kept > span {
   flex: 1;
+  min-width: 0;
 }
 
 @media (max-width: 640px) {
@@ -1138,6 +1180,7 @@
   inset: 0;
   background: var(--overlay-bg);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   z-index: 60;
   padding: 1rem;
@@ -1147,7 +1190,7 @@
   background: var(--paper);
   border: 1px solid var(--rule-strong);
   box-shadow: var(--shadow-overlay);
-  max-width: 32rem;
+  max-width: min(32rem, 100%);
   padding: 1.2rem 1.3rem;
 }
 
@@ -1236,8 +1279,18 @@
   gap: 1rem;
 }
 
+/* One long path in a heading made every box wider than the page (#1078). */
 .settings-draft-row {
+  min-width: 0;
   margin: 0;
+}
+
+.settings-draft-row .settings-plaque-head {
+  min-width: 0;
+}
+
+.settings-draft-row .settings-plaque-head-row .settings-muted {
+  white-space: nowrap;
 }
 
 .settings-draft-preview {
@@ -1252,6 +1305,13 @@
 .settings-draft-destination {
   padding: 0;
   border: none;
+}
+
+/* The box is narrower than a row of the page, so its list gives way first. */
+@media (min-width: 901px) {
+  .settings-draft-destination {
+    grid-template-columns: minmax(min-content, 1fr) minmax(0, 21.5rem);
+  }
 }
 
 .settings-draft-no-note {
@@ -1272,6 +1332,7 @@
    would otherwise reach in. See design-system.html §36. */
 .folder-picker-field {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.6rem;
   padding: 0.9rem 0;
   border-bottom: 1px solid var(--rule);
@@ -1288,6 +1349,9 @@
 
 .folder-picker {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  /* The first-run checklist shows it too, outside Settings. */
+  overflow-wrap: break-word;
   gap: 0.6rem;
 }
 
@@ -1310,7 +1374,13 @@
 
 .folder-picker-crumb-step {
   display: inline-flex;
+  max-width: 100%;
   gap: 0.25rem;
+}
+
+.folder-picker-crumb-step > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .folder-picker-crumb {
@@ -1474,6 +1544,7 @@
 
 .folder-picker .folder-picker-row-note {
   flex-basis: 100%;
+  max-width: 100%;
   margin: 0;
   padding: 0 0.75rem 0.55rem;
   font-size: 0.8rem;

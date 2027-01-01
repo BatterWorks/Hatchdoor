@@ -1800,10 +1800,12 @@
     text-transform: uppercase; color: var(--muted); margin: 0 0 0.6rem;
   }
   .set-plaque-row {
-    display: grid; grid-template-columns: 1fr auto; gap: 1rem; align-items: baseline;
+    display: flex; flex-wrap: wrap; gap: 0.15rem 1rem; align-items: baseline;
     border-bottom: 1px solid var(--rule); padding-bottom: 0.35rem; margin-bottom: 0.4rem;
     font-size: 0.84rem;
   }
+  .set-plaque-row > * { min-width: 0; overflow-wrap: anywhere; }
+  .set-plaque-row > :first-child { flex: 1 1 9rem; }
   .set-plaque-row:last-child { border-bottom: none; margin-bottom: 0; }
   .set-plaque-why { font-family: var(--font-mono); font-size: 0.68rem; color: var(--muted); }
   .set-console { display: flex; border: 1px solid var(--rule); background: var(--paper-2); margin-bottom: 1.2rem; }
@@ -3627,6 +3629,7 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
               <p class="set-plaque-head">Set by the environment — restart to change</p>
               <div class="set-plaque-row"><span>VAULT_PATH</span><span class="set-plaque-why">/vault</span></div>
               <div class="set-plaque-row"><span>HATCHDOOR_MCP_ENABLED</span><span class="set-plaque-why">true</span></div>
+              <div class="set-plaque-row"><span>HATCHDOOR_MCP_ALLOWED_ORIGINS</span><span class="set-plaque-why">https://notes.example.com,https://assistant.example.com,https://desk.example.com,https://phone.example.com,https://workshop.example.com</span></div>
             </div>
 
             <div class="set-notice">Saving this section rebuilds the search index. Notes stay readable while it runs.</div>
@@ -3635,6 +3638,8 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       </div>
 
       <p class="blurb"><b>Why a plaque and not a disabled field.</b> A value pinned by an environment variable is authoritative for the process (<a href="../adr/README.md">ADR-14</a>), so no amount of clicking will change it. Rendering it as a greyed-out input invites the attempt and reads as a fault; lifting it into a dashed plaque, with its source stated once in the heading, says <i>this is configuration, not a control</i>. The plaque collapses its top margin when a section has no editable rows at all, so a fully pinned section does not open with a gap.</p>
+      <p class="blurb"><b>A long value goes under its label.</b> In a <span class="key">.settings-plaque-row</span> the value stands on the right while it fits on one line beside a label of at least 9rem. A longer one, such as a folder path, goes under its label, starts at the left edge and may break anywhere (#1078). This holds at every width, so the row needs no rule of its own for a phone. A held draft&rsquo;s box (<span class="key">.settings-draft-row</span>) breaks the note&rsquo;s path and keeps the date on one line.</p>
+      <p class="blurb"><b>A word wider than its line breaks,</b> on every page and in every dialog of Settings (#1078), because names and paths are the operator&rsquo;s own text. The rule is <span class="key">overflow-wrap: break-word</span>, set once. Use <span class="key">anywhere</span> only on the text that has to shrink itself, such as a page&rsquo;s title: on a whole box it lets a label be squeezed to one letter a line.</p>
       <p class="blurb"><b>Consequences are declared before they are accepted, not after.</b> A row whose change forces a rebuild carries <span class="key">.settings-row-class</span> in <span class="key">--warn-fg</span> &mdash; the same ink a warning callout uses, so the weight of the word matches the weight elsewhere in the system. The save itself is refused with a machine-readable consequence and re-offered through a confirmation modal, and consents accumulate rather than being asked one at a time.</p>
       <p class="blurb"><b>Every control hangs off the row&rsquo;s right edge and centres on the row&rsquo;s own band.</b> Left-aligned in the control column, a two-option segmented group and a four-option one ended in different places and the column read as ragged; pinned to the top of a row whose label side runs to three lines of prose, a control read as belonging to the rule above it. The column is sized to the widest control the page has &mdash; <span class="key">21.5rem</span>, a four-option group on one line &mdash; because a segment that wraps stops reading as one of a set of choices. A numeric field is sized to what it holds and sets its value <span class="key">text-align: right</span>, so the number grows leftward out of the unit beside it: <span class="key">4.25rem</span> for a schedule that caps at four digits, where <span class="key">8rem</span> promised a value ten times longer than any it takes.</p>
 

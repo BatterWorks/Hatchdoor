@@ -29,6 +29,13 @@
   overflow-wrap: anywhere;
 }
 
+/* A long name breaks, and takes no more than its share from the others. */
+.key-table th[scope="row"],
+.key-table td:nth-child(3) {
+  min-width: 7rem;
+  overflow-wrap: anywhere;
+}
+
 .key-table small {
   display: block;
   margin-top: 0.15rem;
