@@ -245,6 +245,11 @@ fn settle(
     for made in made.iter().filter(|made| made.path.exists()) {
         if !known.iter().any(|vault| made.holds_notes_of(vault)) {
             made.take_back();
+        } else if made.is_clone() && !known.iter().any(|vault| made.is_of(vault)) {
+            // A Vault in a folder of it reads the notes there, and nothing
+            // downloads them.
+            crate::git::home_clone::give_up_download(&made.path)
+                .map_err(|error| error.to_string())?;
         }
     }
     Ok(())

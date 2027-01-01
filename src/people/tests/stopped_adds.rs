@@ -385,6 +385,7 @@ async fn a_folder_goes_also_when_its_vault_stays_for_the_admins_unless_that_is_i
         let instance = start(&data, &stopped_clock()).await;
         assert!(is_settled(&data));
         assert_eq!(made.exists(), is_inside);
+        assert!(!crate::git::home_clone::is_to_download(&made));
         assert!(now.is_dir());
         let garden = the_one_vault(&mut with_cookies_of(&admin, &instance)).await;
         assert!(garden["access"]["owner"].is_null(), "{garden}");
