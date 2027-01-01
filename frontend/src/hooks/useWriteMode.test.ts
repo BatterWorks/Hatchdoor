@@ -2,6 +2,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { resetAppPerson } from "../lib/appPerson";
+import { runEffects } from "../test/timing";
 import { knowPerson } from "../test/knownPerson";
 import { READ_ONLY_VAULT_MESSAGE, useWriteMode } from "./useWriteMode";
 
@@ -62,6 +63,8 @@ it("stops writing when the Vault is no longer shared, and not for a passing faul
       expect(fetching.mock.calls.length).toBeGreaterThan(before),
     );
     await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    // `renderHook` hands over each result in an effect.
+    runEffects();
   };
   await answers(503, "vault_unavailable", 2);
   expect(result.current.writeEnabled).toBe(true);

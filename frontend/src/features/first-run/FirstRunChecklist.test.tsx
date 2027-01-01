@@ -11,6 +11,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { apiFetch } from "../../api/api";
+import { runEffects } from "../../test/timing";
 import { healthyVault } from "../../test/fixtures/vaults";
 import type { VaultSummary } from "../../types";
 import { FirstRunChecklist } from "./FirstRunChecklist";
@@ -375,7 +376,10 @@ describe("FirstRunChecklist", () => {
     renderChecklist([healthyVault("Recipes")]);
     await connect("Codex", "123456");
     await screen.findByText("Copy this now.");
-    const poll = () => act(() => vi.advanceTimersByTimeAsync(5_000));
+    const poll = () => {
+      runEffects();
+      return act(() => vi.advanceTimersByTimeAsync(5_000));
+    };
 
     // Another agent was here before, or comes first.
     await poll();
@@ -432,6 +436,7 @@ describe("FirstRunChecklist", () => {
     await screen.findByText(/Agents may connect to this server already/);
 
     connected = true;
+    runEffects();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_000);
     });

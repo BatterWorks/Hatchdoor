@@ -56,6 +56,7 @@ import {
 import { lastProofNews, noteProofNews } from "./features/signing-in";
 import { appPerson, resetAppPerson } from "./lib/appPerson";
 import { loadCreateDraft } from "./lib/writeDrafts";
+import { runEffects } from "./test/timing";
 
 const originalScrollIntoView = Element.prototype.scrollIntoView;
 
@@ -374,9 +375,11 @@ describe("the second step (#1035)", () => {
       expect(
         await screen.findByRole("link", { name: "Open my authenticator app" }),
       ).toHaveAttribute("href", ADDRESS);
-      expect(
-        screen.getByRole("heading", { name: "One more thing, lotte" }),
-      ).toHaveFocus();
+      await waitFor(() =>
+        expect(
+          screen.getByRole("heading", { name: "One more thing, lotte" }),
+        ).toHaveFocus(),
+      );
       press("Copy");
       expect(
         await screen.findByRole("button", { name: "Copied" }),
@@ -1249,11 +1252,10 @@ describe("the outside sign-in service (#1047)", () => {
         json({ state: "stranger", service: "Pocket ID", account: "wim.k" }),
     });
     comeBack();
-    expect(
-      await screen.findByRole("heading", {
-        name: "Nobody has added you here yet",
-      }),
-    ).toHaveFocus();
+    const heading = await screen.findByRole("heading", {
+      name: "Nobody has added you here yet",
+    });
+    await waitFor(() => expect(heading).toHaveFocus());
     expect(screen.getByText(/Pocket ID says you are/)).toHaveTextContent(
       "Pocket ID says you are wim.k, and that account belongs to nobody on this Hatchdoor.",
     );
@@ -1583,9 +1585,10 @@ describe("the outside sign-in service on a link, and straight to it (#1048)", ()
     });
     await signOut();
     await openRefused();
-    expect(
-      await screen.findByRole("heading", { name: "You are signed out" }),
-    ).toHaveFocus();
+    const heading = await screen.findByRole("heading", {
+      name: "You are signed out",
+    });
+    await waitFor(() => expect(heading).toHaveFocus());
     expect(sent.some(({ to }) => to === LEAVE)).toBe(false);
     press("Sign in with Pocket ID");
     await atTheService();
@@ -2180,8 +2183,10 @@ describe("too many wrong tries (#1045)", () => {
     vi.useRealTimers();
   });
   const stopTheClock = () => vi.useFakeTimers({ shouldAdvanceTime: true });
-  const pass = (seconds: number) =>
-    act(() => vi.advanceTimersByTimeAsync(seconds * 1000));
+  const pass = (seconds: number) => {
+    runEffects();
+    return act(() => vi.advanceTimersByTimeAsync(seconds * 1000));
+  };
 
   it("counts down on the button, and lets the same password go after", async () => {
     stopTheClock();

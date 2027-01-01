@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { apiFetch } from "../../api/api";
@@ -175,7 +181,7 @@ describe("VaultCreationDialog — exclusion patterns", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Create Vault" }));
 
-    await vi.waitFor(() => expect(postedBody).not.toBeNull());
+    await waitFor(() => expect(postedBody).not.toBeNull());
     expect(postedBody).toEqual({
       expected_registry_revision: 5,
       name: "Field notes",
@@ -217,7 +223,7 @@ describe("VaultCreationDialog — exclusion patterns", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Create Vault" }));
 
-    await vi.waitFor(() => expect(postedBody).not.toBeNull());
+    await waitFor(() => expect(postedBody).not.toBeNull());
     expect(postedBody).not.toHaveProperty("exclude_patterns");
   });
 });
@@ -257,9 +263,7 @@ describe("VaultCreationDialog — a successful local-Vault create", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Create Vault" }));
 
-    await vi.waitFor(() =>
-      expect(onCreated).toHaveBeenCalledWith(CREATED_VAULT),
-    );
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith(CREATED_VAULT));
     expect(postedBody).toEqual({
       expected_registry_revision: 5,
       name: "Field notes",
@@ -300,7 +304,7 @@ describe("VaultCreationDialog — a successful local-Vault create", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Create Vault" }));
 
-    await vi.waitFor(() => expect(postedBody).not.toBeNull());
+    await waitFor(() => expect(postedBody).not.toBeNull());
     expect(
       (postedBody as unknown as { source: { path: string } }).source.path,
     ).toBe("/notes");
@@ -342,9 +346,7 @@ describe("VaultCreationDialog — a folder picked from the list (#430)", () => {
     expect(screen.getByText("/data/vault/Journal")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Create Vault" }));
 
-    await vi.waitFor(() =>
-      expect(onCreated).toHaveBeenCalledWith(CREATED_VAULT),
-    );
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith(CREATED_VAULT));
     expect(postedBody).toEqual({
       expected_registry_revision: 5,
       name: "Field notes",
@@ -405,9 +407,7 @@ describe("VaultCreationDialog — a folder picked from the list (#430)", () => {
     expect(screen.getByText("/data/vault/Fresh")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Create Vault" }));
-    await vi.waitFor(() =>
-      expect(onCreated).toHaveBeenCalledWith(CREATED_VAULT),
-    );
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith(CREATED_VAULT));
     expect(postedBody).toEqual({
       expected_registry_revision: 5,
       name: "Field notes",
@@ -482,7 +482,7 @@ describe("VaultCreationDialog — a managed Git create", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Create Vault" }));
 
-    await vi.waitFor(() => expect(postedBody).not.toBeNull());
+    await waitFor(() => expect(postedBody).not.toBeNull());
     expect(postedBody).toMatchObject({
       name: "Clone",
       source: {
@@ -607,7 +607,7 @@ describe("VaultCreationDialog — double-submit", () => {
     fireEvent.click(button);
     fireEvent.click(button);
 
-    await vi.waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
     expect(postCount).toBe(1);
   });
 });
@@ -728,7 +728,7 @@ describe("VaultCreationDialog — an own-folder remote behaviour", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Create Vault" }));
 
-    await vi.waitFor(() => expect(postedBody).not.toBeNull());
+    await waitFor(() => expect(postedBody).not.toBeNull());
     expect(postedBody).toEqual({
       expected_registry_revision: 5,
       name: "Field notes",
@@ -852,7 +852,7 @@ describe("VaultCreationDialog: home folders (#1041)", () => {
     expect(screen.queryByLabelText("Folder path")).toBeNull();
     type("Vault name", " Garden ");
     press("Create Vault");
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(sent).toEqual([
         {
           expected_registry_revision: 5,
@@ -877,7 +877,7 @@ describe("VaultCreationDialog: home folders (#1041)", () => {
     type("Repository URL", " https://example.test/garden.git ");
     type("Access token (optional)", " secret ");
     press("Create Vault");
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(sent).toEqual([
         {
           expected_registry_revision: 5,
@@ -935,7 +935,7 @@ describe("VaultCreationDialog: home folders (#1041)", () => {
     type("Vault name", "Garden");
     type("Repository URL", "https://example.test/garden.git");
     press("Create Vault");
-    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    await waitFor(() => expect(sent).toHaveLength(1));
   });
 
   it("names the variable to add as well, and a Vault that is in the way", () => {

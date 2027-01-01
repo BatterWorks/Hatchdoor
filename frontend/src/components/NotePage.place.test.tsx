@@ -15,6 +15,7 @@ import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { NOTE_PROPERTIES_COLLAPSED_KEY } from "../app/constants";
+import { resetNoteSaves } from "../hooks/useNoteAutosave";
 import { NotePage, type NotePlaceHandle } from "./NotePage";
 
 const VAULT = "vault-1";
@@ -120,6 +121,7 @@ const editor = () => screen.findByRole("textbox", { name: "Note body" });
 
 afterEach(() => {
   cleanup();
+  resetNoteSaves();
   vi.restoreAllMocks();
   window.localStorage.clear();
 });

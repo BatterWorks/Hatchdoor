@@ -33,6 +33,8 @@ import {
   saveNoteDraft,
 } from "../lib/writeDrafts";
 import type { VaultSummary } from "../types";
+import { resetNoteSaves } from "../hooks/useNoteAutosave";
+import { runEffects, withoutTimer } from "../test/timing";
 import { NotePage } from "./NotePage";
 
 const json = (body: unknown, status = 200) =>
@@ -259,6 +261,7 @@ const settle = () => act(() => new Promise((r) => setTimeout(r, 30)));
 
 afterEach(() => {
   cleanup();
+  resetNoteSaves();
   resetAppReloadHolds();
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -272,10 +275,12 @@ describe("typing in a note once the sign-in has ended (#1035)", () => {
     open();
     await editor();
     server.signedOut = true;
+    const sendsAgain = withoutTimer(5_000);
     await type("Typed after.\n");
     await waitFor(() =>
       expect(loadNoteDraft("v", PATH)?.content).toBe("Typed after.\n"),
     );
+    expect(sendsAgain).toHaveBeenCalled();
     expect(heldEdit()).toEqual({
       note: "Plan",
       person: "lotte",
@@ -388,7 +393,7 @@ describe("a note whose Vault goes while it is open (#1039)", () => {
     server.vaultGone = true;
     allowWriting(false);
     expect(await editor()).toHaveTextContent("Still typing.");
-    await screen.findByText(NOT_SAVING, undefined, { timeout: 4000 });
+    await screen.findByText(NOT_SAVING);
     await act(() => router.navigate("/"));
     await waitFor(() =>
       expect(listHeldDrafts()).toMatchObject([{ content: "Still typing.\n" }]),
@@ -405,8 +410,6 @@ describe("a note whose Vault goes while it is open (#1039)", () => {
     expect(
       await screen.findByText(
         /Edits aren't saving\. You can only read this Vault now\./,
-        undefined,
-        { timeout: 4000 },
       ),
     ).toHaveTextContent("find it in Settings, under Unsaved drafts.");
     expect(screen.queryByText(/could not reach the vault/)).toBeNull();
@@ -454,7 +457,7 @@ describe("a note whose Vault goes while it is open (#1039)", () => {
     });
     server.vaultGone = true;
     bump(2);
-    await screen.findByText(NOT_SAVING, undefined, { timeout: 4000 });
+    await screen.findByText(NOT_SAVING);
     await waitFor(() =>
       expect(loadNoteDraft("v", PATH)?.content).toContain("half a thought"),
     );
@@ -581,9 +584,7 @@ describe("a note whose Vault goes while it is open (#1039)", () => {
   async function saveWhileTyping(server: ReturnType<typeof serve>) {
     await editor();
     await typeOn("Saved by itself.\n");
-    await waitFor(() => expect(server.content).toBe("Saved by itself.\n"), {
-      timeout: 4000,
-    });
+    await waitFor(() => expect(server.content).toBe("Saved by itself.\n"));
     await settle();
   }
 
@@ -767,9 +768,12 @@ describe("typing in a note that was deleted (#974)", () => {
     open();
     await editor();
     server.away = true;
+    const sendsAgain = withoutTimer(5_000);
     await type("Typed after.\n");
 
     expect(await screen.findByText(AWAY)).toBeInTheDocument();
+    runEffects();
+    expect(sendsAgain).toHaveBeenCalled();
     server.away = false;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(server.content).toBe("Typed after.\n"));
@@ -782,9 +786,12 @@ describe("typing in a note that was deleted (#974)", () => {
     await editor();
     server.slug = null;
     server.lookupFails = true;
+    const sendsAgain = withoutTimer(5_000);
     await type("Typed after.\n");
 
     expect(await screen.findByText(AWAY)).toBeInTheDocument();
+    runEffects();
+    expect(sendsAgain).toHaveBeenCalled();
     server.lookupFails = false;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText(GONE)).toBeInTheDocument();

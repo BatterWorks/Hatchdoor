@@ -22,6 +22,8 @@ import {
   saveNoteDraft,
   type NoteDraft,
 } from "../lib/writeDrafts";
+import { resetNoteSaves } from "../hooks/useNoteAutosave";
+import { withoutTimer } from "../test/timing";
 import { NotePage } from "./NotePage";
 
 const json = (body: unknown, status = 200) =>
@@ -255,6 +257,7 @@ const press = (name: string | RegExp) =>
 
 afterEach(() => {
   cleanup();
+  resetNoteSaves();
   vi.restoreAllMocks();
   window.localStorage.clear();
 });
@@ -1266,9 +1269,7 @@ describe("text that arrives late or from elsewhere (#1006)", () => {
       if (view === "Source") {
         press("Save");
       }
-      await waitFor(() => expect(server.content).toBe("Mine.\n"), {
-        timeout: 4000,
-      });
+      await waitFor(() => expect(server.content).toBe("Mine.\n"));
       await editor();
       await settle();
       expect(heldTexts()).toEqual([]);
@@ -2280,9 +2281,7 @@ describe("a read answered after the page got its own text (#1008)", () => {
     await type("Saved, and on.\n", false);
     await reads.answer(0);
     expect(await bodyText()).toBe("Saved, and on.\n");
-    await waitFor(() => expect(server.content).toBe("Saved, and on.\n"), {
-      timeout: 4000,
-    });
+    await waitFor(() => expect(server.content).toBe("Saved, and on.\n"));
   });
 
   it("keeps unsaved text left before Source's Save is read back", async () => {
@@ -2339,7 +2338,9 @@ describe("a read answered after the page got its own text (#1008)", () => {
 
   it("keeps unsaved text when this app's own Move is followed", async () => {
     const server = serve();
+    const sendsAgain = withoutTimer(5_000);
     await moveWithUnsavedText(server);
+    expect(sendsAgain).toHaveBeenCalled();
     press("Try again");
     await waitFor(() => expect(server.content).toBe("Mine.\n"));
     await heardOfSave();

@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -98,7 +104,7 @@ async function refuse() {
 it("goes to the proxy once to sign in, and never shows Hatchdoor's own sign-in", async () => {
   await refuse();
 
-  await vi.waitFor(() => expect(mocks.startProxySignIn).toHaveBeenCalled());
+  await waitFor(() => expect(mocks.startProxySignIn).toHaveBeenCalled());
   expect(mocks.startProxySignIn).toHaveBeenCalledOnce();
   expect(screen.queryByLabelText("Sign-in name")).toBeNull();
 });

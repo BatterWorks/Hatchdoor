@@ -67,6 +67,18 @@ export const createNoteSaves = (): NoteSaves => ({
   left: new Map(),
 });
 
+/** The note page's own. Kept outside the page, which is unmounted by any route
+ * that is not a note: a return from Settings or search takes over a save the
+ * last mount left out instead of racing it into a false conflict (#807). */
+export let noteSaves = createNoteSaves();
+
+/** Forget every save, as a fresh page load does. For tests, whose next note
+ * would otherwise take over a save of the last one's (#1065). A save still out
+ * answers to the record it started with. */
+export function resetNoteSaves(): void {
+  noteSaves = createNoteSaves();
+}
+
 /** The hash the vault holds after a save loop that wrote over `hash`, or null
  * when nothing landed or the loop never wrote over that version. Whether a
  * visit may move on to it is for the caller to decide. */

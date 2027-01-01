@@ -1434,7 +1434,7 @@ describe("VaultSettingsDetail — sync console", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Publish my side to a branch" }),
     );
-    await vi.waitFor(() => expect(published).toBe(true));
+    await waitFor(() => expect(published).toBe(true));
     expect(
       await screen.findByText(/Publishing this Vault's side/),
     ).toBeVisible();
@@ -1598,7 +1598,7 @@ describe("VaultSettingsDetail — sync console", () => {
     );
     await screen.findByRole("heading", { name: "Field notes" });
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    await vi.waitFor(() => expect(calledRetry).toBe(true));
+    await waitFor(() => expect(calledRetry).toBe(true));
   });
 
   it("shows no console for a Vault whose behaviour has no remote", async () => {
@@ -1682,10 +1682,12 @@ describe("VaultSettingsDetail — following the collection (#198)", () => {
   it("still adopts a change that arrived while its own round trip was in flight", async () => {
     markRecoveryPending(VAULT_ID);
     let name = "Field notes";
+    let reads = 0;
     let resolveEnable: ((value: Response) => void) | null = null;
     mockRoutes({
-      "/api/v1/vaults": () =>
-        json({
+      "/api/v1/vaults": () => {
+        reads += 1;
+        return json({
           registry_revision: 3,
           collection_revision: 3,
           vaults: [
@@ -1695,7 +1697,8 @@ describe("VaultSettingsDetail — following the collection (#198)", () => {
             ),
           ],
           demo_mode: false,
-        }),
+        });
+      },
       "/api/v1/vaults/all/stats": () =>
         json({ data: [{ vault_id: VAULT_ID, note_count: 12 }] }),
       [`/api/v1/vaults/${VAULT_ID}/recent?limit=1`]: () =>
@@ -1720,7 +1723,7 @@ describe("VaultSettingsDetail — following the collection (#198)", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Try to bring this Vault back" }),
     );
-    await vi.waitFor(() => expect(resolveEnable).not.toBeNull());
+    await waitFor(() => expect(resolveEnable).not.toBeNull());
 
     // Someone else renames the Vault mid-round-trip. The record must not be
     // silently consumed: the collection keeps a Vault's identity across a
@@ -1728,17 +1731,15 @@ describe("VaultSettingsDetail — following the collection (#198)", () => {
     // offered again and this page would describe a Vault the index disagrees
     // with for the rest of the visit.
     name = "Renamed elsewhere";
+    const before = reads;
     for (const source of window.__hatchdoorEventSources) {
       source.emit(
         "vault-collection-revision",
         JSON.stringify({ collection_revision: 9 }),
       );
     }
-    await vi.waitFor(() =>
-      expect(
-        screen.getByRole("heading", { name: "Field notes" }),
-      ).toBeVisible(),
-    );
+    await waitFor(() => expect(reads).toBeGreaterThan(before));
+    expect(screen.getByRole("heading", { name: "Field notes" })).toBeVisible();
 
     // The round trip answers without a record of its own, so nothing competes
     // with the collection for the last word.
@@ -1783,7 +1784,7 @@ describe("VaultSettingsIndex — the management entry's recovery state", () => {
     const recover = screen.getByRole("button", { name: "Try again" });
     fireEvent.click(recover);
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(screen.queryByText("needs attention")).not.toBeInTheDocument(),
     );
     expect(isRecoveryPending(VAULT_ID)).toBe(false);
@@ -1819,7 +1820,7 @@ describe("VaultSettingsIndex — the management entry's recovery state", () => {
     await screen.findByText("needs attention");
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(screen.getByRole("alert")).toHaveTextContent(
         "The folder /notes could not be read: permission denied.",
       ),
@@ -1877,14 +1878,14 @@ describe("VaultSettingsIndex — the management entry's recovery state", () => {
     state.otherSearch = "indexing";
     const before = state.reads;
     emit();
-    await vi.waitFor(() => expect(state.reads).toBeGreaterThan(before));
+    await waitFor(() => expect(state.reads).toBeGreaterThan(before));
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(screen.getByRole("alert")).toHaveTextContent("Folder unreadable.");
 
     // Brought back elsewhere, then stuck again: the old reason is gone.
     state.enabled = true;
     emit();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(screen.queryByText("needs attention")).not.toBeInTheDocument(),
     );
     state.enabled = false;
@@ -1958,7 +1959,7 @@ describe("VaultSettingsIndex — an unreadable registry (#150)", () => {
     broken = false;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(
         screen.queryByText("Vault Registry Unavailable"),
       ).not.toBeInTheDocument();
@@ -2200,7 +2201,7 @@ describe("VaultSettingsDetail — the note count in the blurb (#333)", () => {
     );
     renderDetail();
     await screen.findByRole("heading", { name: "Field notes" });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(mockedApiFetch).toHaveBeenCalledWith("/api/v1/vaults/all/stats"),
     );
     const marker = await screen.findByLabelText("Note count not known");
@@ -2356,7 +2357,7 @@ describe("VaultSettingsDetail — a registry that moved elsewhere (#338)", () =>
 
     await changeIdentityThenRename();
 
-    await vi.waitFor(() => expect(patches).toHaveLength(2));
+    await waitFor(() => expect(patches).toHaveLength(2));
     expect(patches[1].name).toBe("Renamed after");
     expect(patches[1].expected_registry_revision).toBe(registry.revision - 1);
     expect(screen.queryByText(/changed elsewhere/)).not.toBeInTheDocument();
@@ -2372,7 +2373,7 @@ describe("VaultSettingsDetail — a registry that moved elsewhere (#338)", () =>
 
     await changeIdentityThenRename();
 
-    await vi.waitFor(() => expect(patches).toHaveLength(1));
+    await waitFor(() => expect(patches).toHaveLength(1));
     expect(patches[0].name).toBe("Renamed after");
     await screen.findByText("Saved.");
     expect(screen.queryByText(/changed elsewhere/)).not.toBeInTheDocument();
@@ -2510,7 +2511,7 @@ describe("VaultSettingsDetail: a registry that cannot be read is not a disconnec
         JSON.stringify({ collection_revision: 4 }),
       );
     }
-    await vi.waitFor(() => expect(brokenServed).toBe(true));
+    await waitFor(() => expect(brokenServed).toBe(true));
     // Let the store publish what that read answered.
     await new Promise((resolve) => setTimeout(resolve, 50));
 
@@ -2694,7 +2695,7 @@ describe("Settings modals (#338)", () => {
     });
     const cancel = within(dialog).getByRole("button", { name: "Cancel" });
     const goAhead = within(dialog).getByRole("button", { name: "Go ahead" });
-    expect(cancel).toHaveFocus();
+    await waitFor(() => expect(cancel).toHaveFocus());
 
     goAhead.focus();
     fireEvent.keyDown(goAhead, { key: "Tab" });
@@ -3042,7 +3043,7 @@ describe("VaultSettingsDetail: Save Vault follows the fields (#854)", () => {
     });
     await show();
     fireEvent.click(screen.getByRole("button", { name: "Pause Vault" }));
-    await vi.waitFor(() => expect(paused).toBeDefined());
+    await waitFor(() => expect(paused).toBeDefined());
     fireEvent.click(screen.getByRole("button", { name: "Local history" }));
     fireEvent.click(saveButton());
     await screen.findByRole("button", { name: "Go ahead" });
@@ -3055,7 +3056,7 @@ describe("VaultSettingsDetail: Save Vault follows the fields (#854)", () => {
     );
     await screen.findByText("This Vault is paused.");
     fireEvent.click(screen.getByRole("button", { name: "Go ahead" }));
-    await vi.waitFor(() => expect(disabled).toHaveLength(2));
+    await waitFor(() => expect(disabled).toHaveLength(2));
     expect(disabled[1]).toContain("expected_registry_revision=7");
   });
 
@@ -3096,7 +3097,7 @@ describe("VaultSettingsDetail: Save Vault follows the fields (#854)", () => {
     await show();
     type("Vault name", " Renamed ");
     fireEvent.click(saveButton());
-    await vi.waitFor(() => expect(answer).toBeDefined());
+    await waitFor(() => expect(answer).toBeDefined());
     expect(saveButton()).toBeDisabled();
     for (const label of ["Vault name", "Archive folder"])
       expect(screen.getByLabelText(label).closest("[inert]")).not.toBeNull();
@@ -3111,9 +3112,7 @@ describe("VaultSettingsDetail: Save Vault follows the fields (#854)", () => {
     await screen.findByText("Saved.");
     expect(screen.getByLabelText("Vault name")).toHaveValue("Renamed");
     expect(saveButton()).toBeDisabled();
-    await vi.waitFor(() =>
-      expect(document.querySelector("[inert]")).toBeNull(),
-    );
+    await waitFor(() => expect(document.querySelector("[inert]")).toBeNull());
   });
 
   const IDENTITY_FIELDS = [
@@ -3392,7 +3391,7 @@ describe("VaultSettingsDetail: Save Vault follows the fields (#854)", () => {
       );
       type("Vault name", "Renamed");
       fireEvent.click(saveButton());
-      await vi.waitFor(() => expect(answer).toBeDefined());
+      await waitFor(() => expect(answer).toBeDefined());
       // Another field's record, read before the save landed.
       const reads = () =>
         mockedApiFetch.mock.calls.filter(
@@ -3400,7 +3399,7 @@ describe("VaultSettingsDetail: Save Vault follows the fields (#854)", () => {
         ).length;
       const before = reads();
       changeElsewhere({ search: "indexing" });
-      await vi.waitFor(() => expect(reads()).toBeGreaterThan(before));
+      await waitFor(() => expect(reads()).toBeGreaterThan(before));
       current = { ...current, name: "Renamed" };
       const names: string[] = [];
       const field = screen.getByLabelText<HTMLInputElement>("Vault name");
@@ -3413,9 +3412,7 @@ describe("VaultSettingsDetail: Save Vault follows the fields (#854)", () => {
         }),
       );
       await screen.findByText("Saved.");
-      await vi.waitFor(() =>
-        expect(document.querySelector("[inert]")).toBeNull(),
-      );
+      await waitFor(() => expect(document.querySelector("[inert]")).toBeNull());
       window.clearInterval(watch);
       expect(field).toHaveValue("Renamed");
       expect(names).not.toContain("Field notes");

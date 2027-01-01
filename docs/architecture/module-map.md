@@ -7975,8 +7975,9 @@ erasing the save's edit;
 `NotePage` changes the `noteId` only when **Open what is here now** opens the
 address afresh. The hook tells visits apart by a token of its own, since
 `NotePage`'s key restarts on a fresh mount; `NotePage` hands every mount one
-`saves` record (`createNoteSaves()`) and its per-address fresh-open count,
-both kept at module level. On unmount the same departure flush runs,
+`saves` record (`noteSaves`, beside the hook) and its per-address fresh-open
+count, both kept at module level; tests empty the record with
+`resetNoteSaves()`. On unmount the same departure flush runs,
 and a return through Settings or
 search carries on from how it ended, from any version that loop wrote over
 (#807). `onSaved` then names the version the return held as `sentAgainst`.
@@ -8706,6 +8707,7 @@ copy labels, workflows, or state ownership stay with their feature.
 **Paths:**
 
 - `frontend/src/test/setup.ts`
+- `frontend/src/test/timing.ts`
 - `frontend/src/test/fixtures/vaults.ts`
 - all `frontend/src/**/*.test.ts`
 - all `frontend/src/**/*.test.tsx`
@@ -8727,6 +8729,15 @@ Library renders after every test. A test that overrides anything else on
 `window`, `document`, `navigator`, a prototype or a global must restore it in
 its own `afterEach`. Validate a change here with
 `npx vitest run --sequence.shuffle` five times in a row.
+
+`setup.ts` gives Testing Library's `findBy...` and `waitFor` four seconds
+(#1065). `vi.waitFor` does not follow that limit, so tests do not use it. An
+effect can run after a `findBy...` has answered: a test waits for what the
+effect does, such as moving the focus, or calls `runEffects()` from
+`timing.ts` before it moves the clock. Four seconds outlast the save the app
+makes by itself after two, and nearly the five before it sends a failed one
+again: a test of a save at once, or of the **Try again** button itself, calls
+`withoutTimer()`.
 
 ## Auxiliary repository paths
 
