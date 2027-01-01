@@ -2234,7 +2234,12 @@ describe("Settings that did not load (#845)", () => {
 
   it("brings the reason into view on a phone, where the index stacks above it", async () => {
     const scrollIntoView = vi.fn();
-    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    // Where the page is drawn says it, not the window's width (#1095).
+    const drawn = vi
+      .spyOn(Element.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: Element) {
+        return new DOMRect(0, this.matches(".settings-main") ? 932 : 0, 0, 900);
+      });
     const requestFrame = vi.fn((run: () => void) => {
       run();
       return 0;
@@ -2257,6 +2262,7 @@ describe("Settings that did not load (#845)", () => {
       );
     } finally {
       Element.prototype.scrollIntoView = original;
+      drawn.mockRestore();
       vi.unstubAllGlobals();
     }
   });

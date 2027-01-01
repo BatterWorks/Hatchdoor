@@ -85,3 +85,11 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* The same where the sidebar leaves the page little of a wider window
+   (#1095). */
+@container settings-main (max-width: 34rem) {
+  .demo-lists {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

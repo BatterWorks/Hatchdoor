@@ -5698,7 +5698,7 @@ server was one, and opening it settles the line on top of Security (#1053).
 
 **Consumers:** `features/security/SecurityPage.tsx`.
 
-**Consumed dependencies:** `api/api.ts`, Settings' `SettingsLine` and form classes, Signing
+**Consumed dependencies:** `api/api.ts`, Settings' `SettingsLine`, form classes and container `settings-main`, Signing
 in's proof, buttons and request helpers, `components/HiddenInDemo.tsx`, and the Help
 reader's links.
 
@@ -5735,6 +5735,7 @@ full frontend checks.
 - `frontend/src/app/demoAnalytics.ts`
 - `frontend/src/hooks/useChangedRows.ts`
 - `frontend/src/hooks/useIsMobile.ts`
+- `frontend/src/hooks/useIsNarrow.ts`
 - `frontend/src/hooks/useRunningSave.ts`
 - `frontend/src/hooks/useTheme.ts`
 - `frontend/src/hooks/useVaultScope.ts`
@@ -6549,7 +6550,8 @@ and an end date that has to be there. `agentKeys.ts` is the one client of the tw
 
 **Consumed dependencies:** `lib/nothingChanges.ts`, `api/api.ts`, `lib/clipboard.ts`, `vaults/` for the names of
 Vaults, Signing in's own page, proof and request helpers, People and groups' list and chips,
-and Settings' page frame, modal, line and form classes.
+Settings' page frame, modal, line and form classes and its container `settings-main`, and
+`hooks/useIsNarrow.ts`, which says when the keys are lines and not a table (#1095).
 
 **Invariants:** a secret is held in the state of the page that made it and nowhere else, and
 is gone when that page closes. What a key does is the server's to say; the page only
@@ -8319,10 +8321,12 @@ route tests, and full frontend checks.
 - `frontend/src/features/settings/SettingsModal.tsx`
 - `frontend/src/features/settings/UnsavedAreLost.tsx`
 - `frontend/src/features/settings/unsavedSettings.ts`
+- `frontend/src/features/settings/underIndex.ts`
 - `frontend/src/features/settings/OpenLine.tsx`
 - `frontend/src/features/settings/SettingsPart.tsx`
 - `frontend/src/features/settings/settings.css`
 - `frontend/src/features/settings/longText.test.ts`
+- `frontend/src/features/settings/narrowPage.test.ts`
 - `frontend/src/features/settings/SettingsPage.test.tsx`
 
 **Public contract:** `frontend/src/features/settings/index.ts` is what other
@@ -8332,7 +8336,8 @@ of a page in Settings that is no list of settings, #1037, with an `onUndo` for a
 can be taken back, #1040, and a next step to offer as its children, #1047), `BackLink` and `Back` (the way back from a page opened from
 another), `useHasUnsavedSettings` and `UnsavedAreLost` (whether a page in Settings that leaves the app
 would lose changes, and the words for it, #1048), `createVault`,
-`folderSource`, `CopyLine` (one line to copy, in a dialog or on a page), `NoHomeFolders` (what an admin does about a server with no place for home
+`folderSource`, the CSS container `settings-main`, the width of a page in Settings, which
+a feature's own stylesheet may ask (#1095; `agent-keys.css` and `public-demo.css` do), `CopyLine` (one line to copy, in a dialog or on a page), `NoHomeFolders` (what an admin does about a server with no place for home
 folders, #1041), `useLayoutSettings` with its `SidebarSections` and
 `NoteWidth` types, `ALL_SIDEBAR_SECTIONS` and `DEFAULT_NOTE_WIDTH`, and `settingsApi.ts`'s `patchSettings`,
 `saveProved` (settings that ask for the proof, #1046) and `switchAgents`, the one definition of the `PATCH /api/settings` request that the Settings page and
@@ -8559,7 +8564,10 @@ return to the opener, pulling stray focus back inside, and focusing the
 dialog itself when it holds no focusable control; `initialFocus` names
 another control to start on (#1036). `OpenLine.tsx` holds the line that opens a
 page and the row behind it (design system, section 39), first used by the
-"Your sign-in" page. The modal portals its backdrop
+"Your sign-in" page. `settings.css` makes `.settings-page` and `.settings-main`
+containers (#1095): besides a window of 900px or less, what turns a page narrow
+is its own width. `underIndex.ts` says from the drawn boxes whether the
+index stands on top, for the scroll to a page just opened. The modal portals its backdrop
 onto `document.body` (#448), so a dialog opened from the sticky Settings
 index is not trapped in that index's stacking context. While Help is open
 beside it (#430, from the folder picker's link), its backdrop gives up Help's width,
@@ -8662,7 +8670,7 @@ throws it away (#1006).
 
 **Validation:** `SettingsPage.test.tsx`, `VaultSettingsIndex.test.tsx`,
 `VaultCreation.test.tsx`, `FolderPicker.test.tsx`, `UnsavedDrafts.test.tsx`,
-`longText.test.ts`, `app/LeaveGuard.test.tsx`, affected shell tests
+`longText.test.ts`, `narrowPage.test.ts`, `app/LeaveGuard.test.tsx`, affected shell tests
 (`App.startup-workspace-states.test.tsx` covers the zero-Vault entry point),
 frontend typecheck, then full frontend checks.
 

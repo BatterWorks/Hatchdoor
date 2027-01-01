@@ -5,6 +5,9 @@
 
 .settings-page {
   padding-bottom: 5rem;
+  /* What decides the layout is the room the page has, not the window's: the
+     sidebar takes up to 428px of it (#1095). */
+  container: settings-page / inline-size;
 }
 
 /* ── atoms ──────────────────────────────────────────────────────────────── */
@@ -433,6 +436,7 @@
 
 .settings-main {
   min-width: 0;
+  container: settings-main / inline-size;
 }
 
 /* ── the live strip ─────────────────────────────────────────────────────── */
@@ -636,6 +640,14 @@
   align-items: center;
 }
 
+/* The box of an unsaved draft is narrower than a row of the page, so its list
+   gives way first. Here, so that the rules for a narrow page below it win. */
+.settings-draft-destination {
+  grid-template-columns: minmax(min-content, 1fr) minmax(0, 21.5rem);
+  padding: 0;
+  border: none;
+}
+
 /* Every control hangs off the row's right edge, whatever its natural width.
    Left-aligned in a 20rem column, a two-button segmented group and a four-
    button one ended in different places and the column read as ragged rather
@@ -828,7 +840,7 @@
      the stacked group at its own width against the row's right edge. */
   .settings-segmented.settings-segmented-stackable {
     display: grid;
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     justify-self: stretch;
   }
 
@@ -1080,6 +1092,12 @@
   }
 }
 
+@container settings-page (max-width: 39rem) {
+  .settings-main.is-part {
+    min-height: 100dvh;
+  }
+}
+
 .settings-sec-title:focus {
   outline: none;
 }
@@ -1272,6 +1290,34 @@
   }
 }
 
+/* The same rules once more, for the room a page has: no one condition can ask
+   for both, so change them together with the ones above.
+   The list goes on top in a wider window too, where the sidebar leaves the two
+   no room side by side (#1095). Beside the list, 39rem leaves a page 20rem,
+   and the widest group of options on one line needs 19.2. */
+@container settings-page (max-width: 39rem) {
+  .settings-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .settings-index {
+    position: static;
+    border-right: none;
+    border-bottom: 1px solid var(--rule);
+    padding-right: 0;
+    padding-bottom: 0.8rem;
+  }
+}
+
+/* A row needs 34rem for both its halves: the control's 21.5rem, the gap, and
+   what a label reads well in. */
+@container settings-main (max-width: 34rem) {
+  .settings-row {
+    grid-template-columns: 1fr;
+    gap: 0.6rem;
+  }
+}
+
 /* ── unsaved drafts (#151) ──────────────────────────────────────────────── */
 
 .settings-drafts-list {
@@ -1300,18 +1346,6 @@
   white-space: pre-wrap;
   word-break: break-word;
   margin: 0 0 0.8rem;
-}
-
-.settings-draft-destination {
-  padding: 0;
-  border: none;
-}
-
-/* The box is narrower than a row of the page, so its list gives way first. */
-@media (min-width: 901px) {
-  .settings-draft-destination {
-    grid-template-columns: minmax(min-content, 1fr) minmax(0, 21.5rem);
-  }
 }
 
 .settings-draft-no-note {
