@@ -5,9 +5,10 @@ use super::agent_keys::{CONNECT, DAY, KEYS, asked, flip, key_at, make_at};
 use super::getting_back_in::{losing_the_app, reset_link};
 use super::managing::{answered, invite, joined, last_entries, own_id, role};
 use super::own_page::{Browser, CHROME, FIREFOX, NEW_PASSWORD, SECOND_KEY, begun, made, refused};
+use super::saved_changes::until;
 use super::*;
 use crate::arrival::{HTTPS_ONLY, TRUSTED_PROXY};
-use crate::people::{SECOND_STEP, SIGN_IN_DAYS, code_shown};
+use crate::people::{SECOND_STEP, SIGN_IN_DAYS, code_shown, written_time};
 use crate::server::test_instance::mcp_tool_call;
 
 const SECURITY: &str = "/api/v1/security";
@@ -31,13 +32,20 @@ fn over_https(browser: &Browser) -> Vec<(String, String)> {
 }
 
 /// Let `days` pass with these browsers in use twice a day, so that none is
-/// signed out for being left alone.
-async fn days_pass(clock: &Clock, days: u32, browsers: &mut [&mut Browser]) {
+/// signed out for being left alone, also not by a restart that comes next.
+async fn days_pass(data: &TempDir, clock: &Clock, days: u32, browsers: &mut [&mut Browser]) {
     for _ in 0..2 * days {
         clock.advance(DAY / 2);
         for browser in browsers.iter_mut() {
             assert!(browser.is_in().await);
         }
+        // Saved beside the first request, which does not wait for it.
+        let used = written_time(clock.now());
+        until("the use is saved", || {
+            let saved = std::fs::read_to_string(state_file(data, "sign-ins.json"));
+            saved.expect("sign-ins").contains(&used)
+        })
+        .await;
     }
 }
 
@@ -446,7 +454,7 @@ async fn a_shorter_sign_in_ends_the_older_ones_at_once() {
     let clock = stopped_clock();
     let (instance, mut admin) = begun(&data, &clock).await;
     let (_, mut old) = joined(&instance, &mut admin, "Ann").await;
-    days_pass(&clock, 9, &mut [&mut old, &mut admin]).await;
+    days_pass(&data, &clock, 9, &mut [&mut old, &mut admin]).await;
     let (_, mut young) = joined(&instance, &mut admin, "Bram").await;
     for days in ["31", "0", "", "+7", "7.5", "many"] {
         let (status, answer) = save(&mut admin, json!({ SIGN_IN_DAYS: days }), None).await;
@@ -623,14 +631,14 @@ async fn guessed_names_are_shown_when_they_exist_and_only_counted_otherwise() {
     assert!(!has_mark(&mut admin).await);
 
     // The same run goes on the next day: still one event, and nothing new.
-    days_pass(&clock, 1, &mut [&mut admin]).await;
+    days_pass(&data, &clock, 1, &mut [&mut admin]).await;
     thirty_guess_at(&instance, "Ann").await;
     assert!(!has_mark(&mut admin).await);
     let events = page(&mut admin).await["events"].clone();
     assert_eq!(events.as_array().map(Vec::len), Some(1), "{events}");
     assert_eq!(events[0]["tries"], 60);
     // Two days later it is a new one, and what is lately is not.
-    days_pass(&clock, 3, &mut [&mut admin]).await;
+    days_pass(&data, &clock, 3, &mut [&mut admin]).await;
     let quiet = page(&mut admin).await["wrong_tries"]["names"][0].clone();
     assert_eq!((&quiet["tries"], &quiet["lately"]), (&json!(60), &json!(0)));
     thirty_guess_at(&instance, "Ann").await;
@@ -648,7 +656,7 @@ async fn guesses_on_both_sides_of_midnight_are_one_run() {
     visit(&mut admin).await;
     guess_at(&instance, "Ann", &["192.168.1.66", "192.168.2.66"]).await;
     assert!(!has_mark(&mut admin).await);
-    days_pass(&clock, 1, &mut [&mut admin]).await;
+    days_pass(&data, &clock, 1, &mut [&mut admin]).await;
     guess_at(&instance, "Ann", &["192.168.3.66"]).await;
     let seen = page(&mut admin).await;
     assert_eq!(seen["wrong_tries"]["names"][0]["lately"], 30);
@@ -666,12 +674,12 @@ async fn guessing_never_shows_fewer_tries_than_make_it() {
     let (instance, mut admin) = begun(&data, &clock).await;
     joined(&instance, &mut admin, "Ann").await;
     guess_at(&instance, "Ann", &["192.168.1.66", "192.168.2.66"]).await;
-    days_pass(&clock, 1, &mut [&mut admin]).await;
+    days_pass(&data, &clock, 1, &mut [&mut admin]).await;
     guess_at(&instance, "Ann", &["192.168.3.66"]).await;
     clock.advance(27 * DAY);
     admin.sign_in(&instance).await;
     for _ in 27..32 {
-        days_pass(&clock, 1, &mut [&mut admin]).await;
+        days_pass(&data, &clock, 1, &mut [&mut admin]).await;
         let events = page(&mut admin).await["events"].clone();
         for event in events.as_array().expect("events") {
             assert_eq!(event["tries"], 30, "{event}");
@@ -966,7 +974,7 @@ async fn the_environment_sets_each_one_and_wins() {
     let (instance, mut admin) = begun(&data, &clock).await;
     let (_, mut ann) = joined(&instance, &mut admin, "Ann").await;
     visit(&mut admin).await;
-    days_pass(&clock, 5, &mut [&mut ann, &mut admin]).await;
+    days_pass(&data, &clock, 5, &mut [&mut ann, &mut admin]).await;
     instance.stop().await;
     let before = activity(&data).len();
     let set = [
