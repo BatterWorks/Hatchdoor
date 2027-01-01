@@ -2922,7 +2922,7 @@ fn a_note_of_an_add_keeps_what_others_still_have_to_do() {
         let made = Some(made.clone());
         store.note_add(id, None, made).expect("noted");
     }
-    store.forget_made(id, &second.path).expect("forgotten");
+    store.forget_made(id, &second).expect("forgotten");
     let made = vec![first.clone()];
     assert_eq!(
         noted(),
@@ -2931,18 +2931,23 @@ fn a_note_of_an_add_keeps_what_others_still_have_to_do() {
             made
         }
     );
-    store.forget_made(id, &first.path).expect("forgotten");
+    store.forget_made(id, &first).expect("forgotten");
     let made = Vec::new();
     assert_eq!(noted(), AddUnderWay { added_by, made });
 
     // The one of two edits that does not get the folder forgets its own only,
     // and so does an add that ends while an edit goes on.
-    for _ in 0..2 {
-        let made = Some(first.clone());
+    let other = MadeFolder {
+        holds: FirstContent::Nothing,
+        ..first.clone()
+    };
+    for made in [&other, &first, &first] {
+        let made = Some(made.clone());
         store.note_add(id, None, made).expect("noted");
     }
-    store.forget_made(id, &first.path).expect("forgotten");
-    assert_eq!(noted().made, [first.clone()]);
+    store.forget_made(id, &other).expect("forgotten");
+    store.forget_made(id, &first).expect("forgotten");
+    assert_eq!(noted().made, std::slice::from_ref(&first));
     store.forget_add(id, None).expect("forgotten");
     let made = vec![first.clone()];
     assert_eq!(
@@ -2958,7 +2963,7 @@ fn a_note_of_an_add_keeps_what_others_still_have_to_do() {
     store
         .note_add(id, None, Some(first.clone()))
         .expect("noted");
-    store.forget_made(id, &first.path).expect("forgotten");
+    store.forget_made(id, &first).expect("forgotten");
     assert!(!folder.path().join("vaults-being-added.json").exists());
 }
 

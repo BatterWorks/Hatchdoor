@@ -46,8 +46,11 @@ impl MadeFolder {
 
     /// Nobody put anything in it, Hatchdoor included.
     fn is_untouched(&self) -> bool {
-        match self.holds {
-            FirstContent::Clone { .. } => crate::git::home_clone::is_to_download(&self.path),
+        match &self.holds {
+            FirstContent::Clone { vault_subdirectory } => {
+                let subdirectory = vault_subdirectory.as_deref();
+                crate::git::home_clone::is_untouched(&self.path, subdirectory)
+            }
             FirstContent::Nothing => {
                 std::fs::read_dir(&self.path).is_ok_and(|mut inside| inside.next().is_none())
             }
@@ -89,15 +92,14 @@ impl VaultCollectionManagement {
 
     /// Its owner is on file, or it is not on the list.
     pub(super) fn forget_add(&self, vault_id: VaultId, made: Option<&MadeFolder>) {
-        let folder = made.map(|made| made.path.as_path());
         let registry = &self.state.vault_registry;
-        log_unforgotten(vault_id, registry.forget_add(vault_id, folder));
+        log_unforgotten(vault_id, registry.forget_add(vault_id, made));
     }
 
     /// The same after an edit.
     pub(super) fn forget_made(&self, vault_id: VaultId, made: &MadeFolder) {
         let registry = &self.state.vault_registry;
-        log_unforgotten(vault_id, registry.forget_made(vault_id, &made.path));
+        log_unforgotten(vault_id, registry.forget_made(vault_id, made));
     }
 
     /// The Vault does not come on the list after all. A save can also fail once
@@ -207,12 +209,14 @@ fn settle(
             Ok(()) => {}
             Err(Refused::Failed(error)) => return Err(error),
             Err(refused @ Refused::Damaged) => return Err(format!("{refused:?}")),
-            // An agent whose key ended since it asked. Once somebody put
-            // something in the Vault, or removed it, it is the admins' to say.
+            // An agent whose key ended since it asked. The same as while the
+            // server goes on, unless somebody put something in the folder that
+            // was made, or removed the Vault. Then it is the admins' to say.
             Err(refused) => {
                 let its_own = made.iter().find(|made| made.is_of(vault));
                 let is_listed = listed(registry)?.definition(vault_id).is_some();
-                if is_listed && its_own.is_some_and(MadeFolder::is_untouched) {
+                let is_untouched = its_own.map_or(made.is_empty(), MadeFolder::is_untouched);
+                if is_listed && is_untouched {
                     warn!(%vault_id, ?refused, "Took a Vault off the list that nobody may add");
                     let taken_off = registry.take_off(vault_id);
                     taken_off.map_err(|error| error.to_string())?;

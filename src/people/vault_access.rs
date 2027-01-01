@@ -441,14 +441,22 @@ impl PeopleAccess {
         // failed and the owner was taken back.
         let is_recorded = self.says_it_was_added(vault_id)?;
         self.change(Unsaved::Undone, |records| {
-            if let Some(key_id) = added_by.agent_key.as_ref().filter(|_| !is_recorded) {
+            let on_file = records.vault(vault_id);
+            let has_an_owner = on_file.is_some_and(|vault| vault.owner.is_some());
+            if let Some(key_id) = &added_by.agent_key
+                && !(is_recorded && has_an_owner)
+            {
                 let key = records.keys.iter().find(|key| key.id == *key_id);
-                let agent = key
-                    .and_then(|key| records.agent_of(key, then))
-                    .ok_or(Refused::KeyEnded)?;
-                let most = KeyLevel::Admin;
-                let by = Doer::Agent { agent, most };
-                records.take_in_added(&by, vault_id, chose_the_folder, then)?;
+                let agent = key.and_then(|key| records.agent_of(key, then));
+                let taken_in = agent.ok_or(Refused::KeyEnded).and_then(|agent| {
+                    let most = KeyLevel::Admin;
+                    let by = Doer::Agent { agent, most };
+                    records.take_in_added(&by, vault_id, chose_the_folder, then)
+                });
+                // What is on the record was allowed.
+                if !is_recorded {
+                    taken_in?;
+                }
             }
             let is_here = |id: &&String| records.person(id).is_some_and(Person::is_here);
             let owner = added_by.owner.as_ref().filter(is_here).cloned();

@@ -55,8 +55,8 @@ pub(crate) enum FirstContent {
 impl AddUnderWay {
     /// One of them only: two edits at once can want the same folder, and the
     /// one that does not get it forgets its own.
-    fn forget(&mut self, folder: &Path) {
-        if let Some(at) = self.made.iter().rposition(|made| made.path == folder) {
+    fn forget(&mut self, folder: &MadeFolder) {
+        if let Some(at) = self.made.iter().rposition(|made| made == folder) {
             self.made.remove(at);
         }
     }
@@ -83,11 +83,11 @@ impl VaultRegistryStore {
     pub(crate) fn forget_add(
         &self,
         vault_id: VaultId,
-        folder: Option<&Path>,
+        made: Option<&MadeFolder>,
     ) -> Result<(), VaultRegistryError> {
         self.change_noted(vault_id, |under_way| {
             under_way.added_by = None;
-            folder.into_iter().for_each(|path| under_way.forget(path));
+            made.into_iter().for_each(|made| under_way.forget(made));
         })
     }
 
@@ -96,9 +96,9 @@ impl VaultRegistryStore {
     pub(crate) fn forget_made(
         &self,
         vault_id: VaultId,
-        folder: &Path,
+        made: &MadeFolder,
     ) -> Result<(), VaultRegistryError> {
-        self.change_noted(vault_id, |under_way| under_way.forget(folder))
+        self.change_noted(vault_id, |under_way| under_way.forget(made))
     }
 
     /// The start of the server did all of it.
