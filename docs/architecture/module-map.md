@@ -1698,7 +1698,8 @@ from the command, and one for a person without an app, has them add an app in pl
 `Person::use_authenticator` is the one way to set or remove an app, because it
 also ends such a proof. Using a link ends every sign-in of that person in the
 step that saves the password. `one_time_link.rs` holds what an invite and a reset
-link share. A notice says which admin was behind it (`by`), and an entry in the
+link share. A notice says which admin was behind it (`by`), and which agent when it was one of the
+person's own (`by_agent`, the name of its key, #1101), and an entry in the
 activity record can name the server in place of a person (`EntryActor`).
 
 `circles.rs` (#1044) is the one reader of `activity.jsonl` for a person. `activity` answers a
@@ -1755,7 +1756,8 @@ Manage and admin keys (#1043). Whoever makes a change to people, groups, keys or
 is reading while agents may not change notes. The cores take one in place of an `Actor`,
 so a door adds no rule of its own. `require_admin` lets a person who is an admin and an
 admin key through, `spares_admins` keeps an agent off every admin, and `prove_by` asks an
-agent for no code. `set_admin`, `prove_admin` and `admin_in_person` take a person alone. A
+agent for no code. For agent keys `may_change_keys_of` lets an admin key through to its own
+admin too, and `spares_admin_keys` keeps an agent off every admin key as it is now (#1101). `set_admin`, `prove_admin` and `admin_in_person` take a person alone. A
 manage key manages the Vaults its person owns; an admin key manages every Vault and reads
 only what its admin reads. A Vault an agent adds joins the picked list of its key in the
 step that records the owner. `accept_admin_key` holds the rules of an admin key: an admin's
@@ -5380,7 +5382,7 @@ The adapter also records the name the calling client sent in `McpConfig::client_
 
 #599 lets a `batch` write take its hash from a read earlier in the same call. `batch.rs` keeps a second map, `ReadHashes`, next to the write `HashChain`: a successful `get_note`, `get_note_outline`, `get_note_section` or `get_frontmatter` item (`HASH_READ_OPS`) records `(vault_id, slug) -> content_hash`, after the reply-budget check so a dropped read records nothing. `apply_read_hash` runs after `apply_hash_chain` and substitutes that hash only when a hash-chained op carries the literal `"from_batch"` (`write::FROM_BATCH_HASH`) as `expected_content_hash`; a real hash is never replaced by a read, and a write earlier in the batch still wins. The write core validates the substituted hash as any other, so a note changed since the read is `write_conflict`. `write::dispatch_write_tool` refuses a marker that reaches it unresolved, inside a batch or standalone, with the new structured code `batch_hash_unavailable` before any tool runs. `batch::run_batch` takes a `before_item` callback, a no-op in production, that `tools::batch_with_item_hook` exposes to tests only. Additive: a new accepted value and a new error code; no schema or result shape changes.
 
-#1043 adds the 23 tools of an owner's and an admin's work besides the Vault controls, in `tools/managing.rs`. `level_for` names the level each needs, and `handle_tools_call` refuses a lower key with `vault_access_too_low` before one of them or one of the two Gemma tools runs. What a key may do to one Vault or person the core decides, as it does everything about the nine Vault controls. `edit_vault` takes a source without its folder, since `list_vaults` shows the folder to an admin key only. `crate::server::choose_model` puts the choice of a search model in the activity record, for the web app too. Each tool parses its arguments, calls the core the web app calls as the `Doer` of its `VaultAccess`, and answers an MCP-owned shape or the core's own (`results.rs`). They work before a search model is set up, `batch` refuses them, and `tools/list` shows a key only the tools of its level. No tool makes an admin, deletes files, lists folders or reads the activity record. Catalogue grows to 75, purely additive. #1049 adds `remove_outside_account` to them, at admin.
+#1043 adds the 23 tools of an owner's and an admin's work besides the Vault controls, in `tools/managing.rs`. `level_for` names the level each needs, and `handle_tools_call` refuses a lower key with `vault_access_too_low` before one of them or one of the two Gemma tools runs. What a key may do to one Vault or person the core decides, as it does everything about the nine Vault controls. `edit_vault` takes a source without its folder, since `list_vaults` shows the folder to an admin key only. `crate::server::choose_model` puts the choice of a search model in the activity record, for the web app too. Each tool parses its arguments, calls the core the web app calls as the `Doer` of its `VaultAccess`, and answers an MCP-owned shape or the core's own (`results.rs`). They work before a search model is set up, `batch` refuses them, and `tools/list` shows a key only the tools of its level. No tool makes an admin, deletes files, lists folders or reads the activity record. Catalogue grows to 75, purely additive. #1049 adds `remove_outside_account` to them, at admin. From #1101 `make_agent_key`, `change_agent_key` and `cancel_agent_key` take the caller's own admin as `person_id`, for ordinary keys; arguments, results and codes stay.
 
 **Kind:** adapter/security surface.
 

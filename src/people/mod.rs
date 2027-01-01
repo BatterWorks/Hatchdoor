@@ -88,8 +88,8 @@ use crate::vault_registry::VaultId;
 use activity::{Action, Entry, EntryActor, EntryPerson};
 use authenticator::{Authenticator, Key, WrongCode};
 use files::{
-    CameFrom, KnownDevice, Loaded, Notice, NoticeOf, Person, Records, SignIn, WayIn, read_time,
-    written_time,
+    CameFrom, KnownDevice, Loaded, Notice, NoticeKind, NoticeOf, Person, Records, SignIn, WayIn,
+    read_time, written_time,
 };
 use getting_back_in::ListedReset;
 use managing::Act;
@@ -133,7 +133,8 @@ const DEVICES_REMEMBERED: usize = 50;
 /// How many of those can be ones nobody vouched for before they make room for
 /// each other. Below that the oldest of the others goes.
 const STRANGERS_REMEMBERED: usize = 25;
-/// How many things a person is told about at once. The oldest go first.
+/// How many things of one [`NoticeKind`] a person is told about at once. The
+/// oldest go first.
 const NOTICES_KEPT: usize = 20;
 
 /// The section of the instance state file that says the people files were
@@ -402,8 +403,8 @@ pub enum Refused {
         has: KeyLevel,
         needs: KeyLevel,
     },
-    /// It takes a person in the web app, whatever the key: it is about an admin
-    /// or an admin key, or [`VaultAccess`] says it needs one.
+    /// It takes a person in the web app, whatever the level of the key: it is
+    /// about an admin's way in, an admin key or a key of another admin, or [`VaultAccess`] says it needs one.
     NotForAKey,
     /// The token of 2.x ended at this moment, and an agent still sends it.
     TokenFrom2xEnded(SystemTime),
@@ -1528,27 +1529,28 @@ impl Person {
         from: &CameFrom,
         now: SystemTime,
     ) -> Result<(), Refused> {
-        let is_public_demo = what == NoticeOf::PublicDemo;
-        self.notices.push(Notice {
+        let notice = Notice {
             id: new_id()?,
             what,
             at: written_time(now),
             by,
+            by_agent: None,
             on: on.to_string(),
             answered_on: Vec::new(),
             key: None,
             service: None,
             public_demo: None,
             from: from.clone(),
-        });
-        // The times this was a public demo are counted apart, so that they push
-        // out no word about a sign-in.
-        let most = if is_public_demo {
-            was_public::TIMES_KEPT
-        } else {
-            NOTICES_KEPT
         };
-        let is_alike = |notice: &Notice| (notice.what == NoticeOf::PublicDemo) == is_public_demo;
+        let kind = notice.counts_as();
+        self.notices.push(notice);
+        let most = match kind {
+            NoticeKind::PublicDemo => was_public::TIMES_KEPT,
+            NoticeKind::SignIn => NOTICES_KEPT,
+            // `Records::tell_of_key` knows which of those can go.
+            NoticeKind::KeysByOthers => return Ok(()),
+        };
+        let is_alike = |notice: &Notice| notice.counts_as() == kind;
         if self
             .notices
             .iter()

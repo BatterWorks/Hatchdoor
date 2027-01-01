@@ -50,6 +50,16 @@ impl Doer {
         self.in_person(key.person_id.as_deref()?)
     }
 
+    /// The agent, when it is one of the person with this ID.
+    pub(super) fn own_agent_of(&self, id: &str) -> Option<&Agent> {
+        match self {
+            Self::Agent { agent, .. } if agent.person().is_some_and(|person| person.id == id) => {
+                Some(agent)
+            }
+            _ => None,
+        }
+    }
+
     /// The activity record entry for something they do, with nothing yet about
     /// what they do it to.
     pub(super) fn entry(&self, action: Action, from: &CameFrom, now: SystemTime) -> Entry {
@@ -136,9 +146,9 @@ impl Records {
         }
     }
 
-    /// No agent touches whether someone is an admin, how an admin signs in or a
-    /// key of an admin (ADR-59 decision 3). `person_id` is whom a change is
-    /// about.
+    /// No agent touches whether someone is an admin or how an admin signs in
+    /// (ADR-59 decision 3). `person_id` is whom a change is about. For their
+    /// keys it is [`Self::may_change_keys_of`].
     pub(super) fn spares_admins(&self, by: &Doer, person_id: &str) -> Result<(), Refused> {
         let is_admin = self.person(person_id).is_some_and(|person| person.admin);
         match by {

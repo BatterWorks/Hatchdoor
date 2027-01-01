@@ -101,7 +101,7 @@ Each one answers `{"state":"signed_in", ...}`. Leave it out for somebody you wan
 1. `create_vault` with `"source": {"type": "new_folder"}` makes an empty Vault, which belongs to the person of your key. Like every change to the list of Vaults, it takes the `registry_revision` that `list_vaults` or the last such change answered with.
 2. Fill it with `create_note`. Do that before you give the Vault away, because then you may not reach it any more.
 3. `share_vault` lets a person or a group in, and `give_vault` makes somebody else the owner.
-4. `make_agent_key` gives a person who is not an admin an agent key. You do not need the secret it answers with.
+4. `make_agent_key` gives a person an agent key, except an admin other than the one you work for. You do not need the secret it answers with.
 
 ### 4. Turn the demo on
 

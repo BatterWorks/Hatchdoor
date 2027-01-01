@@ -67,6 +67,8 @@ Whoever finishes the setup finds the key among their own, with the same end date
 2. [[Connect your agent#Set it up in Settings|Make a key]] for each agent and put it in that agent's settings in place of the MCP password.
 3. When every agent has its own, select **Shared token from 2.x** and cancel it, or let it end by itself.
 
+With several agents you can hand most of this over. Make one agent a key at **Admin**, and ask it to make a key for each of the others and to cancel the shared token when they all have theirs. It can make keys up to **Manage**, and Hatchdoor tells you about each at your next visit. Cancel its admin key afterwards if you have no more use for it.
+
 You can only take away from the shared token: end it sooner, let it do less, let it reach fewer Vaults, or cancel it. Nothing makes it last longer, and it never comes back. An agent that connects with it is told the date, and that it should ask you for a key of its own. After that date it is refused with the same advice.
 
 Hatchdoor cannot tell which of your agents used the shared token. A change made with it is in the Git history and the activity record as **Shared token from 2.x**, without a person.
