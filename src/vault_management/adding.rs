@@ -62,19 +62,16 @@ impl VaultCollectionManagement {
         made: Option<&MadeFolder>,
     ) -> Result<(), VaultOperationError> {
         let is_new = added_by.is_some();
-        let under_way = AddUnderWay {
-            added_by,
-            made: made.cloned(),
-        };
         self.state
             .vault_registry
-            .note_add(vault_id, under_way)
+            .note_add(vault_id, added_by, made.cloned())
             .map_err(|error| registry_error(error, None))?;
-        made.map_or(Ok(()), MadeFolder::make).map_err(|error| {
+        let Some(made) = made else { return Ok(()) };
+        made.make().map_err(|error| {
             if is_new {
                 self.forget_add(vault_id);
             } else {
-                self.forget_made(vault_id);
+                self.forget_made(vault_id, made);
             }
             self.home_error(error)
         })
@@ -86,22 +83,35 @@ impl VaultCollectionManagement {
     }
 
     /// The same after an edit.
-    pub(super) fn forget_made(&self, vault_id: VaultId) {
-        log_unforgotten(vault_id, self.state.vault_registry.forget_made(vault_id));
+    pub(super) fn forget_made(&self, vault_id: VaultId, made: &MadeFolder) {
+        let registry = &self.state.vault_registry;
+        log_unforgotten(vault_id, registry.forget_made(vault_id, &made.path));
     }
 
-    /// The Vault does not come on the list after all.
+    /// The Vault does not come on the list after all. A save can also fail once
+    /// the list has it, and then the next start of the server ends the add.
     pub(super) fn give_up_add(&self, vault_id: VaultId, made: Option<&MadeFolder>) {
+        let is_gone = |listed: VaultRegistrySnapshot| listed.definition(vault_id).is_none();
+        if !self.listed().is_ok_and(is_gone) {
+            return;
+        }
         if let Some(made) = made {
             made.take_back();
         }
         self.forget_add(vault_id);
     }
 
-    /// The Vault stays where it was before the edit.
+    /// The Vault stays where it was before the edit, unless the save failed as
+    /// above.
     pub(super) fn give_up_made(&self, vault_id: VaultId, made: &MadeFolder) {
-        made.take_back();
-        self.forget_made(vault_id);
+        let is_elsewhere = |listed: VaultRegistrySnapshot| {
+            let vault = listed.definition(vault_id);
+            !vault.is_some_and(|vault| made.is_of(&vault))
+        };
+        if self.listed().is_ok_and(is_elsewhere) {
+            made.take_back();
+            self.forget_made(vault_id, made);
+        }
     }
 
     /// Take a Vault off the list that was just added. Another change can have
@@ -131,7 +141,15 @@ pub(crate) fn settle_stopped_adds(registry: &VaultRegistryStore, people: &People
     let adds = match registry.adds_under_way() {
         Ok(adds) => adds,
         Err(error) => {
-            error!(%error, "Could not read which Vaults were being added");
+            // Kept, it would be in the way of every Vault that is added.
+            match registry.set_adds_aside() {
+                Ok(kept) => {
+                    error!(%error, kept = %kept.display(), "Could not read which Vaults were being added. An admin finds one that has no owner in the Vault list")
+                }
+                Err(second) => {
+                    error!(%error, %second, "Could not read which Vaults were being added")
+                }
+            }
             return;
         }
     };
@@ -163,12 +181,13 @@ fn settle(
     let known = known_vaults(registry)?;
     if let Some(vault) = known.iter().find(|vault| vault.vault_id() == vault_id) {
         // Whoever edited it since can have put it somewhere else.
-        let clone = made
-            .as_ref()
-            .filter(|made| made.is_clone() && made.is_of(vault));
+        let mut clones = made.iter().filter(|made| made.is_clone());
+        let clone = clones.find(|made| made.is_of(vault));
         let clone = clone.map(|made| canonical_or_normalized(&made.path));
         let ended = match (added_by, clone) {
-            (Some(added_by), clone) => people.finish_add(vault_id, added_by, clone, made.is_none()),
+            (Some(added_by), clone) => {
+                people.finish_add(vault_id, added_by, clone, made.is_empty())
+            }
             (None, Some(clone)) => people.note_clone_moved(vault_id, clone),
             (None, None) => Ok(()),
         };
@@ -185,14 +204,11 @@ fn settle(
             }
         }
     }
-    let Some(made) = made.as_ref().filter(|made| made.path.exists()) else {
-        return Ok(());
-    };
-    if !known_vaults(registry)?
-        .iter()
-        .any(|vault| made.is_of(vault))
-    {
-        made.take_back();
+    let known = known_vaults(registry)?;
+    for made in made.iter().filter(|made| made.path.exists()) {
+        if !known.iter().any(|vault| made.is_of(vault)) {
+            made.take_back();
+        }
     }
     Ok(())
 }
@@ -206,4 +222,45 @@ fn known_vaults(registry: &VaultRegistryStore) -> Result<Vec<VaultDefinition>, S
     let removed = registry.removed().map_err(|error| error.to_string())?;
     let removed = removed.into_iter().map(|removed| removed.definition);
     Ok(listed.definitions().chain(removed).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The list can have the Vault although its save answered with an error.
+    #[tokio::test]
+    async fn a_vault_that_is_on_the_list_after_all_keeps_its_folder_and_its_note() {
+        let (state, _worker, folder) = super::super::test_support::test_state();
+        let made = MadeFolder {
+            path: folder.path().join("Garden"),
+            holds: FirstContent::Nothing,
+        };
+        let registry = &state.vault_registry;
+        let core = VaultCollectionManagement::new(&state, VaultAccess::to_everything());
+        let id = VaultRegistryStore::new_vault_id().expect("an ID");
+        core.begin_add(id, None, Some(&made)).expect("begun");
+        let definition = NewVaultDefinition {
+            name: "Garden".to_string(),
+            enabled: false,
+            source: VaultSource::Local {
+                path: made.path.clone(),
+            },
+            exclude_patterns: Vec::new(),
+            https_credentials: None,
+            archive_folder: None,
+            commit_identity: None,
+        };
+        let revision = core.listed().expect("the list").revision();
+        registry.add_as(id, revision, definition).expect("added");
+        core.give_up_add(id, Some(&made));
+        core.give_up_made(id, &made);
+        assert!(made.path.is_dir());
+        assert_eq!(registry.adds_under_way().expect("read").len(), 1);
+
+        registry.take_off(id).expect("off the list");
+        core.give_up_add(id, Some(&made));
+        assert!(!made.path.exists());
+        assert!(registry.adds_under_way().expect("read").is_empty());
+    }
 }

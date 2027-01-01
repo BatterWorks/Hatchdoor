@@ -9,15 +9,16 @@ use super::*;
 
 pub(super) const ADDING_FILE: &str = "vaults-being-added.json";
 
-/// What is still to be said of a Vault, and the folder made for it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What is still to be said of a Vault, and the folders made for it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AddUnderWay {
     /// `None` for a Vault that somebody has already, and that an edit makes a
     /// clone.
     pub added_by: Option<AddedBy>,
-    /// `None` when its folder was there, or is in the state folder.
-    pub made: Option<MadeFolder>,
+    /// None when its folder was there, or is in the state folder. More than one
+    /// when two edits at once each made one.
+    pub made: Vec<MadeFolder>,
 }
 
 /// Whose a new Vault is, and who added it.
@@ -52,43 +53,60 @@ pub(crate) enum FirstContent {
 }
 
 impl VaultRegistryStore {
-    /// An owner that an earlier note of this Vault has, and that is still to be
-    /// saved, stays in it.
+    /// What an earlier note of this Vault has, and that is still to be done,
+    /// stays in it: an owner to save, or the folder of an edit made meanwhile.
     pub(crate) fn note_add(
         &self,
         vault_id: VaultId,
-        under_way: AddUnderWay,
+        added_by: Option<AddedBy>,
+        made: Option<MadeFolder>,
     ) -> Result<(), VaultRegistryError> {
-        let _guard = self.lock_the_list()?;
-        self.adding_file()
-            .change(|vaults: &mut BTreeMap<_, AddUnderWay>| {
-                let earlier = vaults.remove(&vault_id);
-                let added_by = under_way
-                    .added_by
-                    .or(earlier.and_then(|earlier| earlier.added_by));
-                let made = under_way.made;
-                vaults.insert(vault_id, AddUnderWay { added_by, made });
-            })
+        self.change_adds(|adds| {
+            let under_way = adds.entry(vault_id).or_default();
+            under_way.added_by = added_by.or(under_way.added_by.take());
+            under_way.made.extend(made);
+        })
     }
 
     pub(crate) fn forget_add(&self, vault_id: VaultId) -> Result<(), VaultRegistryError> {
-        let _guard = self.lock_the_list()?;
-        self.adding_file()
-            .change(|vaults: &mut BTreeMap<_, AddUnderWay>| {
-                vaults.remove(&vault_id);
-            })
+        self.change_adds(|adds| {
+            adds.remove(&vault_id);
+        })
     }
 
-    /// The same for an edit, which says nothing of who owns the Vault.
-    pub(crate) fn forget_made(&self, vault_id: VaultId) -> Result<(), VaultRegistryError> {
-        let _guard = self.lock_the_list()?;
-        self.adding_file()
-            .change(|vaults: &mut BTreeMap<_, AddUnderWay>| {
-                if let Some(under_way) = vaults.get_mut(&vault_id) {
-                    under_way.made = None;
+    /// The same for the folder of one edit, which says nothing of who owns the
+    /// Vault.
+    pub(crate) fn forget_made(
+        &self,
+        vault_id: VaultId,
+        folder: &Path,
+    ) -> Result<(), VaultRegistryError> {
+        self.change_adds(|adds| {
+            if let Some(under_way) = adds.get_mut(&vault_id) {
+                under_way.made.retain(|made| made.path != folder);
+                if *under_way == AddUnderWay::default() {
+                    adds.remove(&vault_id);
                 }
-                vaults.retain(|id, each| *id != vault_id || each.added_by.is_some());
-            })
+            }
+        })
+    }
+
+    /// Put a note that cannot be read out of the way of the next one. Answers
+    /// with where it is now.
+    pub(crate) fn set_adds_aside(&self) -> std::io::Result<PathBuf> {
+        let unreadable = self
+            .path
+            .with_file_name("vaults-being-added.unreadable.json");
+        fs::rename(self.path.with_file_name(ADDING_FILE), &unreadable)?;
+        Ok(unreadable)
+    }
+
+    fn change_adds(
+        &self,
+        change: impl FnOnce(&mut BTreeMap<VaultId, AddUnderWay>),
+    ) -> Result<(), VaultRegistryError> {
+        let _guard = self.lock_the_list()?;
+        self.adding_file().change(change)
     }
 
     pub(crate) fn adds_under_way(

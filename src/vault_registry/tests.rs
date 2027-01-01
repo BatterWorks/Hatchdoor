@@ -2898,42 +2898,48 @@ fn a_vault_taken_off_is_not_among_the_removed_ones() {
 }
 
 #[test]
-fn an_edit_leaves_the_owner_an_unfinished_add_still_has_to_give() {
+fn a_note_of_an_add_keeps_what_others_still_have_to_do() {
     let folder = tempfile::tempdir().expect("a folder");
     let store = VaultRegistryStore::new(folder.path().join("vaults.json"));
     let id = VaultRegistryStore::new_vault_id().expect("an ID");
-    let added_by = AddedBy {
+    let added_by = Some(AddedBy {
         owner: Some("ann".to_string()),
         agent_key: None,
         entry: serde_json::json!({ "action": "vault_added" }),
-    };
-    let added = AddUnderWay {
-        added_by: Some(added_by),
-        made: None,
-    };
-    store.note_add(id, added.clone()).expect("noted");
-    let made = MadeFolder {
-        path: folder.path().join("Garden"),
+    });
+    let clone_in = |name: &str| MadeFolder {
+        path: folder.path().join(name),
         holds: FirstContent::Clone {
             vault_subdirectory: None,
         },
     };
-    let edit = AddUnderWay {
-        added_by: None,
-        made: Some(made.clone()),
-    };
-    store.note_add(id, edit.clone()).expect("noted");
-    let both = AddUnderWay {
-        made: Some(made),
-        ..added.clone()
-    };
-    assert_eq!(store.adds_under_way().expect("read")[&id], both);
-    store.forget_made(id).expect("forgotten");
-    assert_eq!(store.adds_under_way().expect("read")[&id], added);
+    let (first, second) = (clone_in("Garden"), clone_in("Notes"));
+    let noted = || store.adds_under_way().expect("read")[&id].clone();
+
+    // An owner that could not be saved, and two edits at once.
+    store.note_add(id, added_by.clone(), None).expect("noted");
+    for made in [&first, &second] {
+        let made = Some(made.clone());
+        store.note_add(id, None, made).expect("noted");
+    }
+    store.forget_made(id, &second.path).expect("forgotten");
+    let made = vec![first.clone()];
+    assert_eq!(
+        noted(),
+        AddUnderWay {
+            added_by: added_by.clone(),
+            made
+        }
+    );
+    store.forget_made(id, &first.path).expect("forgotten");
+    let made = Vec::new();
+    assert_eq!(noted(), AddUnderWay { added_by, made });
     store.forget_add(id).expect("forgotten");
 
-    // One with no owner to give leaves nothing, the file included.
-    store.note_add(id, edit).expect("noted");
-    store.forget_made(id).expect("forgotten");
+    // One with nothing left to do leaves nothing, the file included.
+    store
+        .note_add(id, None, Some(first.clone()))
+        .expect("noted");
+    store.forget_made(id, &first.path).expect("forgotten");
     assert!(!folder.path().join("vaults-being-added.json").exists());
 }

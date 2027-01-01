@@ -1242,7 +1242,7 @@ impl VaultCollectionManagement {
             let cloned_into = canonical_or_normalized(&made.path);
             let people = &self.state.people;
             match people.note_clone(&self.access, vault_id, cloned_into).await {
-                Ok(()) => self.forget_made(vault_id),
+                Ok(()) => self.forget_made(vault_id, &made),
                 // The next start of the server notes it.
                 Err(error) => {
                     error!(%vault_id, ?error, "Could not note that Hatchdoor made a clone");

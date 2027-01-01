@@ -1318,7 +1318,9 @@ write lock. A Vault has one such record at a time. `adding.rs` notes in `vaults-
 a private file too, a Vault that is being added and one that an edit makes a clone (#1077):
 who owns it, its entry for the activity record and the folder made for it, as an
 `AddUnderWay`. `note_add` comes before that folder is made and before the list is saved,
-`forget_add`, or `forget_made` after an edit, once the people files have it, and `adds_under_way` is for the next start.
+`forget_add`, or `forget_made` after an edit, once the people files have it, and
+`adds_under_way` is for the next start, which puts a note it cannot read aside
+(`set_adds_aside`).
 `add_as` is `add` with an ID from `new_vault_id`, which the note needs before the list has
 the Vault. `unfinished.rs` reads and writes both files.
 
@@ -1699,7 +1701,7 @@ step that saves the password. `one_time_link.rs` holds what an invite and a rese
 link share. A notice says which admin was behind it (`by`), and an entry in the
 activity record can name the server in place of a person (`EntryActor`).
 
-`circles.rs` (#1044) is the one reader of `activity.jsonl`. `activity` answers a
+`circles.rs` (#1044) is the one reader of `activity.jsonl` for a person. `activity` answers a
 `Circle` for a person: everything for an admin, the entries about a Vault they own
 now, or those about themselves. It decides with the records of the moment, hides what
 names a Vault the reader does not see, and leaves out where somebody else was. No
@@ -1851,7 +1853,7 @@ authentication, `src/handlers/people.rs`, `src/handlers/own_page.rs`,
 `src/handlers/transfer.rs`, `src/settings.rs` and `src/mcp/` (`Agent`, its `VaultAccess`, and in
 `mcp/tools/managing.rs` the changes to people, groups and keys).
 
-**Consumed dependencies:** `clock::Clock`, `home_folders::HomeFolders`, `InstanceStateStore` (the `people`,
+**Consumed dependencies:** `clock::Clock`, `home_folders::HomeFolders`, `vault_registry` (`VaultId`, and `AddedBy` for an add that a start has to finish), `InstanceStateStore` (the `people`,
 `environment_settings`, `sign_in_rules`, `sign_in_service`, `wrong_guesses` and `was_public` sections), `arrival` (`is_home`, `network_of`), `runtime_config` (`ConfigSnapshot`, which settings the environment pins and the rules for
 signing in, and `RuntimeConfig`, read again in the step that follows a save), `auth::constant_time_eq`, `folder_listing::is_plain_name` and
 `instance_state::is_invisible_format` for the sign-in name,
@@ -2273,7 +2275,7 @@ moved, as from an empty clone in its old place, and the record then says so. `de
 `keep_empty`, for a Vault that is the mount itself.
 
 **Consumers:** People and access (`homes.rs`), Vault collection management
-(`placing.rs`, `removed_and_given.rs`), Git synchronization (`folder_move`, for a clone it
+(`adding.rs`, `placing.rs`, `removed_and_given.rs`), Git synchronization (`folder_move`, for a clone it
 sets aside), and `src/server.rs`, which builds `HomeFolders`.
 
 **Consumed dependencies:** the Vault collection registry's `load` and
@@ -3515,11 +3517,13 @@ pages read the Vaults, the people and the groups again, and `change_agent_key` a
 `PeopleAccess` for them.
 
 What follows a saved change runs to its end whoever is listening (#1077): `create`, `edit`,
-`set_enabled`, `disconnect`, `share`, `stop_sharing`, `bring_back`, `give_away`, `delete_files`
-and the functions above each run whole in a task of their own (`to_the_end`). Whatever turns a
-Vault off or takes it off the list holds a `Leaving` from before the save until the running
-collection has let go of it, and an edit or a deletion waits for that in
-`VaultCollectionRuntime::wait_for_retired`.
+`set_enabled`, `disconnect`, `share`, `stop_sharing`, `bring_back`, `give_away`, `delete_files`,
+`remove_person`, `set_admin`, `add_person`, `rename_person`, `add_group`, `change_group`,
+`change_agent_key` and `cancel_agent_key` save and follow up in a task of their own
+(`to_the_end`). `set_enabled`, `disconnect`, a `bring_back` that is undone and a `create` that is
+undone hold a `Leaving` from before the save until the running collection has let go of the
+Vault. An edit, a gift or a deletion waits for that in `VaultCollectionRuntime::wait_for_retired`.
+A gift turns the Vault off itself and holds none: it has the Vault in the registry (`hold`).
 
 A Vault's owner is saved after the Vault is, so `begin_add` (`adding.rs`) notes first who that
 is and which folder is about to be made, and `settle_stopped_adds` ends at the start of the
@@ -3565,7 +3569,7 @@ extractors and decoding the HTTP response body. No wire shape changed.
 **Consumed dependencies:** `VaultRegistryStore::{load, new_vault_id, add_as, note_add, forget_add, forget_made, adds_under_way, edit_prepared,
 enable, disable, disconnect, remove, removed, bring_back, forget_removed, take_off, hold,
 settle, note_move, forget_move, forget_move_along, moves_under_way}`, `PendingEdit::note_move`,
-`home_folders`, `folder_move`, `git::home_clone`, `git::{retire_managed_checkout,
+`to_the_end`, `home_folders`, `folder_move`, `git::home_clone`, `git::{retire_managed_checkout,
 retire_home_clone, put_clone_back}` and
 `git::config::{author_defaults, resolve_commit_identity}`, `VaultCollectionRuntime::{snapshot,
 reconcile_and_reconstruct_and_wait_for_mutation_boundary, runtime,

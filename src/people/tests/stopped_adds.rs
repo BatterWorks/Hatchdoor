@@ -6,7 +6,7 @@ use super::home_folders::with_a_people_folder;
 use super::managing::joined;
 use super::own_page::{Browser, FIREFOX, begun};
 use super::own_vaults::{NOTES, add_by_name, adding, from_git, id_of, list_revision, vault_uri};
-use super::saved_changes::{hold_the_records, read_list, until};
+use super::saved_changes::{BrokenRecord, hold_the_records, read_list, until};
 use super::vault_access::{listing, names};
 use super::*;
 
@@ -233,14 +233,12 @@ async fn a_folder_an_admin_connected_has_them_after_a_kill_and_nobody_gets_an_or
     let instance = start(&data, &stopped_clock()).await;
     assert!(is_settled(&data));
     let seen = listing(&mut with_cookies_of(&admin, &instance)).await;
-    for vault in seen["vaults"].as_array().expect("Vaults") {
-        let owner = &vault["access"]["owner"]["sign_in_name"];
-        if id_of(vault) == orphan {
-            assert!(owner.is_null(), "{vault}");
-        } else {
-            assert_eq!(owner, FIRST_ADMIN);
-        }
-    }
+    assert_eq!(names(&seen["vaults"]), ["Theirs"]);
+    let owner = &seen["vaults"][0]["access"]["owner"]["sign_in_name"];
+    assert_eq!(owner, FIRST_ADMIN);
+    let nobodys = &seen["unreadable_vaults"][0];
+    assert_eq!(id_of(nobodys), orphan);
+    assert!(nobodys["access"]["owner"].is_null(), "{nobodys}");
     assert!(theirs.is_dir());
     instance.stop().await;
 }
@@ -306,6 +304,80 @@ async fn a_vault_an_agent_was_adding_is_its_persons_while_the_key_is_there() {
         let entry = added_entries(&data).pop().expect("an entry");
         assert_eq!(entry["actor"]["sign_in_name"], "Ann");
         assert_eq!(entry["actor"]["key"]["name"], "Gardener");
+        instance.stop().await;
+    }
+}
+
+/// An admin reads a Vault of their own, and only manages one of nobody's.
+async fn the_one_vault(admin: &mut Browser) -> Value {
+    let listed = listing(admin).await;
+    let all = ["vaults", "unreadable_vaults"].map(|list| listed[list].as_array().cloned());
+    let mut all: Vec<Value> = all.into_iter().flatten().flatten().collect();
+    assert_eq!(all.len(), 1, "{listed}");
+    all.remove(0)
+}
+
+/// An admin's Vault stays when they could not be saved as its owner, and the
+/// next start tries again. What happened to it meanwhile stands.
+#[tokio::test]
+async fn an_owner_that_could_not_be_saved_is_at_the_next_start_unless_it_has_another() {
+    for becomes_bobs in [false, true] {
+        let data = with_a_people_folder();
+        let (instance, mut admin) = begun(&data, &stopped_clock()).await;
+        let (bob, _) = joined(&instance, &mut admin, "bob").await;
+        let theirs = data.path().join("theirs");
+        std::fs::create_dir(&theirs).expect("folder");
+        let mut sent = adding(&data, "Garden", json!({ "type": "local", "path": theirs }));
+        sent["enabled"] = json!(false);
+        let broken = BrokenRecord::of(&data);
+        is_done(&mut admin, "POST", "/api/v1/vaults", sent).await;
+        drop(broken);
+        let garden = the_one_vault(&mut admin).await;
+        assert!(garden["access"]["owner"].is_null(), "{garden}");
+        assert!(!is_settled(&data));
+
+        let uri = vault_uri(&id_of(&garden));
+        if becomes_bobs {
+            let give = json!({
+                "expected_registry_revision": list_revision(&data), "person_id": bob,
+            });
+            is_done(&mut admin, "PUT", &format!("{uri}/owner"), give).await;
+            let gone = json!({ "proof": instance.next_code() });
+            let remove = format!("/api/v1/people/{bob}/remove");
+            is_done(&mut admin, "POST", &remove, gone).await;
+        } else {
+            let mut edit = adding(&data, "Garden", from_git(NOTES));
+            edit["confirm_identity_change"] = json!(true);
+            is_done(&mut admin, "PATCH", &uri, edit).await;
+        }
+        instance.stop().await;
+
+        let instance = start(&data, &stopped_clock()).await;
+        assert!(is_settled(&data));
+        let garden = the_one_vault(&mut with_cookies_of(&admin, &instance)).await;
+        let owner = &garden["access"]["owner"]["sign_in_name"];
+        if becomes_bobs {
+            assert!(owner.is_null(), "{garden}");
+        } else {
+            assert_eq!(owner, FIRST_ADMIN);
+            assert_eq!(garden["downloaded"], true);
+        }
+        instance.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_note_that_cannot_be_read_is_kept_and_stops_no_vault_from_being_added() {
+    for unreadable in ["{", r#"{"schema_version":2,"vaults":{}}"#] {
+        let data = with_a_people_folder();
+        let (instance, mut admin) = begun(&data, &stopped_clock()).await;
+        instance.stop().await;
+        std::fs::write(state_file(&data, NOTE), unreadable).expect("note");
+        let instance = start(&data, &stopped_clock()).await;
+        admin.moves_to(&instance);
+        add_by_name(&data, &mut admin, "Garden").await;
+        let kept = state_file(&data, "vaults-being-added.unreadable.json");
+        assert_eq!(std::fs::read_to_string(kept).expect("kept"), unreadable);
         instance.stop().await;
     }
 }

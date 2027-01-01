@@ -409,12 +409,8 @@ impl PeopleAccess {
         chose_the_folder: bool,
     ) -> Result<(), Refused> {
         self.change_access(access, move |records, act| {
-            if let Who::Known(by @ Doer::Agent { agent, .. }) = act.who {
-                records.adds_vaults(by, act.now)?;
-                if chose_the_folder {
-                    records.chooses_folders(by, act.now)?;
-                }
-                records.reach_added(agent, vault.id);
+            if let Who::Known(by) = act.who {
+                records.take_in_added(by, vault.id, chose_the_folder, act.now)?;
             }
             let owner = act.who.adds_for(records);
             if owner.is_some() || cloned_into.is_some() {
@@ -441,9 +437,10 @@ impl PeopleAccess {
             .map_err(|error| Refused::Failed(error.to_string()))?;
         let then = files::read_time(&entry.at)
             .ok_or_else(|| Refused::Failed("no time it was added at".to_string()))?;
-        // The entry is written last, so where there is one the rest is done.
+        // The entry is written last, so where there is one the owner is saved. A
+        // later edit can still have made the Vault a clone.
         if self.says_it_was_added(vault_id)? {
-            return Ok(());
+            return cloned_into.map_or(Ok(()), |clone| self.note_clone_moved(vault_id, clone));
         }
         self.change(Unsaved::Undone, |records| {
             if let Some(key_id) = &added_by.agent_key {
@@ -451,22 +448,16 @@ impl PeopleAccess {
                 let agent = key
                     .and_then(|key| records.agent_of(key, then))
                     .ok_or(Refused::KeyEnded)?;
-                let by = Doer::Agent {
-                    agent: agent.clone(),
-                    most: KeyLevel::Admin,
-                };
-                records.adds_vaults(&by, then)?;
-                if chose_the_folder {
-                    records.chooses_folders(&by, then)?;
-                }
-                records.reach_added(&agent, vault_id);
+                let most = KeyLevel::Admin;
+                let by = Doer::Agent { agent, most };
+                records.take_in_added(&by, vault_id, chose_the_folder, then)?;
             }
             let is_here = |id: &&String| records.person(id).is_some_and(Person::is_here);
             let owner = added_by.owner.as_ref().filter(is_here).cloned();
             if owner.is_some() || cloned_into.is_some() {
                 let on_file = records.vault_mut(vault_id);
                 on_file.owner = on_file.owner.take().or(owner);
-                on_file.cloned_into = cloned_into;
+                on_file.cloned_into = cloned_into.or(on_file.cloned_into.take());
             }
             Ok(vec![entry])
         })
@@ -1200,6 +1191,26 @@ impl Records {
             Some(key) if key.vaults != KeyVaults::Every => Err(Refused::TokenFrom2xIsLimited),
             _ => Ok(()),
         }
+    }
+
+    /// What an agent adds joins the Vaults of its key, while that key may add
+    /// it. Anyone else was asked before.
+    fn take_in_added(
+        &mut self,
+        by: &Doer,
+        vault_id: VaultId,
+        chose_the_folder: bool,
+        now: SystemTime,
+    ) -> Result<(), Refused> {
+        let Doer::Agent { agent, .. } = by else {
+            return Ok(());
+        };
+        self.adds_vaults(by, now)?;
+        if chose_the_folder {
+            self.chooses_folders(by, now)?;
+        }
+        self.reach_added(agent, vault_id);
+        Ok(())
     }
 
     /// The key of whoever does it, when that is the token of 2.x.

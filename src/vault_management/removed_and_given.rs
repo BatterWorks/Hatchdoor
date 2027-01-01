@@ -493,7 +493,10 @@ impl VaultCollectionManagement {
                 cloned_into,
             )
             .await
-            .map_err(|refused| sharing_refused(gift.vault_id, refused))
+            .map_err(|refused| sharing_refused(gift.vault_id, refused))?;
+        // Whoever added it and could not be saved as its owner is not that now.
+        self.forget_add(gift.vault_id);
+        Ok(())
     }
 
     /// Move the folder, and with it the owner. Whatever goes wrong before the
@@ -710,6 +713,7 @@ impl VaultCollectionManagement {
                 .transpose()
                 .map_err(std::io::Error::other)?;
             if lease.is_some() && !route.is_of_a_folder() {
+                std::fs::create_dir(&route.copying)?;
                 let ready = home_clone::prepare(&route.copying, subdirectory.as_deref());
                 let mut made = MadeFolder {
                     path: route.copying,

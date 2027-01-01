@@ -220,7 +220,16 @@ impl TestInstance {
         &self,
         vault_id: crate::vault_registry::VaultId,
     ) -> Option<crate::vault_runtime::VaultControlBlock> {
-        self.instance.state.vaults.runtime(vault_id)
+        self.vaults().runtime(vault_id)
+    }
+
+    pub(crate) fn vaults(&self) -> &crate::vault_runtime::VaultCollectionRuntime {
+        &self.instance.state.vaults
+    }
+
+    /// Hears each time connected agents are told to read their tools again.
+    pub(crate) fn told_agents(&self) -> tokio::sync::broadcast::Receiver<()> {
+        self.instance.state.mcp_tools_changed.subscribe()
     }
 
     /// The same router with every request arriving from `address`.

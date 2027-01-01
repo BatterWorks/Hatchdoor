@@ -1,6 +1,7 @@
 //! What follows a saved change to a Vault: it is carried out to its end when
 //! whoever asked for it hangs up, and nothing that comes next overtakes it.
 
+use super::agent_keys::{asked, shared_with_homes};
 use super::home_folders::with_a_people_folder;
 use super::managing::joined;
 use super::own_page::{Browser, FIREFOX, begun};
@@ -148,34 +149,140 @@ pub(super) fn read_list(data: &TempDir) -> serde_json::Map<String, Value> {
     listed["vaults"].as_object().expect("Vaults").clone()
 }
 
+/// The record cannot be added to until this is dropped, so nothing that has to
+/// be on it is saved.
+#[must_use]
+pub(super) struct BrokenRecord(std::path::PathBuf);
+
+impl BrokenRecord {
+    pub(super) fn of(data: &TempDir) -> Self {
+        let record = state_file(data, "activity.jsonl");
+        std::fs::rename(&record, record.with_extension("away")).expect("away");
+        std::fs::create_dir(&record).expect("in its place");
+        Self(record)
+    }
+}
+
+impl Drop for BrokenRecord {
+    fn drop(&mut self) {
+        std::fs::remove_dir(&self.0).expect("removed");
+        std::fs::rename(self.0.with_extension("away"), &self.0).expect("back");
+    }
+}
+
 #[tokio::test]
-async fn open_pages_hear_of_a_share_whose_caller_hung_up() {
+async fn a_vault_whose_owner_cannot_be_saved_stops_running_too() {
     let data = with_a_people_folder();
     let (instance, mut admin) = begun(&data, &stopped_clock()).await;
-    let (bob, _) = joined(&instance, &mut admin, "bob").await;
     let (_, mut ann) = joined(&instance, &mut admin, "ann").await;
-    let garden = add_by_name(&data, &mut ann, "Garden").await;
-    let share = format!("{}/access/{bob}", vault_uri(&id_of(&garden)));
-    let heard = async |ann: &mut Browser| {
-        listing(ann).await["collection_revision"]
-            .as_u64()
-            .expect("revision")
-    };
-    let before = heard(&mut ann).await;
+    let old = add_by_name(&data, &mut admin, "Old").await;
 
     let held = hold_the_records(&instance);
-    let to_read = json!({ "level": "read" });
-    let asking = ann.ask("PUT", &share, Some(to_read));
-    let asked = tokio::time::timeout(A_MOMENT, asking).await;
+    let before = list_revision(&data);
+    let sent = adding(&data, "Garden", json!({ "type": "new_folder" }));
+    let mut add = Box::pin(ann.ask("POST", "/api/v1/vaults", Some(sent)));
+    tokio::select! {
+        answer = &mut add => panic!("answered: {}", answer.status()),
+        () = until("the list is saved", || list_revision(&data) > before) => {}
+    }
+    let listed = read_list(&data);
+    let garden = (listed.iter()).find(|(_, vault)| vault["name"] == "Garden");
+    let garden: VaultId = garden.expect("listed").0.parse().expect("an ID");
+
+    // Another change starts whatever is on the list.
+    let gone = format!("{}?{}", vault_uri(&id_of(&old)), revision_of(&data));
+    let mut remove = Box::pin(admin.ask("DELETE", &gone, None));
+    tokio::select! {
+        answer = &mut remove => panic!("answered: {}", answer.status()),
+        () = until("it runs", || instance.vault(garden).is_some()) => {}
+    }
+    let broken = BrokenRecord::of(&data);
+    drop(held);
+    let (added, _) = tokio::join!(add, remove);
+    drop(broken);
+    assert!(!added.status().is_success(), "{}", added.status());
+    assert!(instance.vault(garden).is_none());
+    assert!(!read_list(&data).contains_key(&garden.to_string()));
+    assert!(!data.path().join("people/ann/Garden").exists());
+    assert!(!state_file(&data, "vaults-being-added.json").exists());
+    instance.stop().await;
+}
+
+/// Ask while nothing can be saved and hang up. Once the save has begun, no
+/// caller stops it, and the rest has to follow.
+async fn hang_up_while_it_waits(
+    instance: &TestInstance,
+    browser: &mut Browser,
+    (method, uri, sent): (&str, &str, Value),
+) {
+    let held = hold_the_records(instance);
+    let asked = tokio::time::timeout(A_MOMENT, browser.ask(method, uri, Some(sent))).await;
     assert!(asked.is_err(), "answered: {asked:?}");
     drop(held);
-    let waited = async {
-        while heard(&mut ann).await == before {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    };
-    let waited = tokio::time::timeout(Duration::from_secs(20), waited).await;
-    assert!(waited.is_ok(), "no page was told");
+}
+
+#[tokio::test]
+async fn open_pages_and_agents_hear_of_a_change_whose_caller_hung_up() {
+    let mut here = shared_with_homes().await;
+    let (key, _) = here.anns(asked("Gardener", "manage")).await;
+    let share = format!("{}/access/{}", vault_uri(&here.diary), here.ann_id);
+    let changes = [
+        ("PUT", share.clone(), json!({ "level": "read" })),
+        ("DELETE", share, json!({})),
+        (
+            "POST",
+            "/api/v1/groups".to_string(),
+            json!({ "name": "Us" }),
+        ),
+        (
+            "PUT",
+            format!("/api/v1/people/{}/sign-in-name", here.ann_id),
+            json!({ "sign_in_name": "Anna" }),
+        ),
+    ];
+    for (method, uri, sent) in changes {
+        let mut pages = here.instance.vaults().subscribe_revisions();
+        pages.mark_unchanged();
+        hang_up_while_it_waits(&here.instance, &mut here.admin, (method, &uri, sent)).await;
+        let heard = tokio::time::timeout(Duration::from_secs(20), pages.changed()).await;
+        assert!(heard.is_ok(), "no page heard of {method} {uri}");
+    }
+
+    let own = format!("/api/v1/me/agent-keys/{key}");
+    for (method, sent) in [
+        ("PATCH", json!({ "name": "Digger" })),
+        ("DELETE", json!({})),
+    ] {
+        let mut agents = here.instance.told_agents();
+        hang_up_while_it_waits(&here.instance, &mut here.ann, (method, &own, sent)).await;
+        let heard = tokio::time::timeout(Duration::from_secs(20), agents.recv()).await;
+        assert!(heard.is_ok(), "no agent heard of {method}");
+    }
+    here.instance.stop().await;
+}
+
+/// Its files are deleted only once its removal has ended, whatever of that is
+/// still to come.
+#[tokio::test]
+async fn whoever_waits_for_a_removed_vault_waits_for_the_whole_removal() {
+    let data = with_a_people_folder();
+    let (instance, mut admin) = begun(&data, &stopped_clock()).await;
+    let garden = add_by_name(&data, &mut admin, "Garden").await;
+    let id: VaultId = id_of(&garden).parse().expect("an ID");
+    let held = hold_the_records(&instance);
+    let gone = format!("{}?{}", vault_uri(&id_of(&garden)), revision_of(&data));
+    let mut remove = Box::pin(admin.ask("DELETE", &gone, None));
+    tokio::select! {
+        answer = &mut remove => panic!("answered: {}", answer.status()),
+        () = until("it stopped", || instance.vault(id).is_none()) => {}
+    }
+    let vaults = instance.vaults().clone();
+    let waits = vaults.wait_for_retired(id);
+    tokio::pin!(waits);
+    assert!(tokio::time::timeout(A_MOMENT, &mut waits).await.is_err());
+    drop(held);
+    let (removed, ()) = tokio::join!(remove, waits);
+    assert_eq!(removed.status(), StatusCode::OK);
     instance.stop().await;
 }
 
