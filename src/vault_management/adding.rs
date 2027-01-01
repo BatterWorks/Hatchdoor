@@ -226,11 +226,11 @@ fn settle(
                     let removed = registry.remove(list.revision(), vault_id, removed_at);
                     removed.map(drop)
                 } else {
-                    warn!(%vault_id, ?refused, "A Vault has no owner: whoever added it may not");
-                    return Ok(());
+                    Ok(())
                 };
                 gone.map_err(|error| error.to_string())?;
-                warn!(%vault_id, ?refused, "Took a Vault off the list that nobody may add");
+                let is_listed = listed(registry)?.definition(vault_id).is_some();
+                warn!(%vault_id, ?refused, is_listed, "Whoever added a Vault may not, so it has no owner");
             }
         }
     }

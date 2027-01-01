@@ -348,6 +348,47 @@ async fn an_agent_was_adding(source: Value, key_is_there: bool, has_a_note: bool
     }
 }
 
+/// The Vault is somewhere else by now, and stays there without an owner.
+#[tokio::test]
+async fn a_folder_nobody_uses_goes_also_when_the_vault_stays_for_the_admins() {
+    let data = with_a_people_folder();
+    let (instance, mut admin) = begun(&data, &stopped_clock()).await;
+    let sent = adding(&data, "Garden", json!({ "type": "new_folder" }));
+    let asks = is_done(&mut admin, "POST", "/api/v1/vaults", sent);
+    let killed = Killed::once_saved(&data, &instance, asks).await;
+    instance.stop().await;
+    killed.left_in(&data);
+    let list = state_file(&data, "vaults.json");
+    let mut listed: Value =
+        serde_json::from_slice(&std::fs::read(&list).expect("list")).expect("json");
+    let elsewhere = data.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).expect("folder");
+    let vaults = listed["vaults"].as_object_mut().expect("Vaults");
+    let garden = vaults.values_mut().next().expect("one");
+    let made = garden["source"]["path"].as_str().expect("path").to_string();
+    garden["source"]["path"] = json!(elsewhere);
+    std::fs::write(&list, listed.to_string()).expect("list");
+    its_key_has_ended(&data);
+
+    assert!(std::path::Path::new(&made).is_dir());
+    let instance = start(&data, &stopped_clock()).await;
+    assert!(is_settled(&data));
+    assert!(!std::path::Path::new(&made).exists());
+    assert_eq!(read_list(&data).len(), 1);
+    instance.stop().await;
+}
+
+/// As an agent leaves the note of an add, when its key is not there any more.
+fn its_key_has_ended(data: &TempDir) {
+    let note = state_file(data, NOTE);
+    let mut noted: Value =
+        serde_json::from_slice(&std::fs::read(&note).expect("noted")).expect("json");
+    let vaults = noted["vaults"].as_object_mut().expect("Vaults");
+    let under_way = vaults.values_mut().next().expect("one");
+    under_way["added_by"]["agent_key"] = json!("gone");
+    std::fs::write(&note, noted.to_string()).expect("noted");
+}
+
 /// Nobody can tell whether a folder that was there has been used since.
 #[tokio::test]
 async fn a_folder_an_agent_was_connecting_can_come_back_when_its_key_has_ended() {
@@ -361,14 +402,7 @@ async fn a_folder_an_agent_was_connecting_can_come_back_when_its_key_has_ended()
     let killed = Killed::once_saved(&data, &instance, asks).await;
     instance.stop().await;
     killed.left_in(&data);
-    // As an agent of theirs leaves it, whose key is not there any more.
-    let note = state_file(&data, NOTE);
-    let mut noted: Value =
-        serde_json::from_slice(&std::fs::read(&note).expect("noted")).expect("json");
-    let vaults = noted["vaults"].as_object_mut().expect("Vaults");
-    let under_way = vaults.values_mut().next().expect("one");
-    under_way["added_by"]["agent_key"] = json!("gone");
-    std::fs::write(&note, noted.to_string()).expect("noted");
+    its_key_has_ended(&data);
 
     let instance = start(&data, &stopped_clock()).await;
     assert!(is_settled(&data));
@@ -377,6 +411,16 @@ async fn a_folder_an_agent_was_connecting_can_come_back_when_its_key_has_ended()
     let mut admin = with_cookies_of(&admin, &instance);
     let removed = body(admin.ask("GET", "/api/v1/removed-vaults", None).await).await;
     assert_eq!(removed["vaults"][0]["name"], "Garden", "{removed}");
+
+    let back = format!(
+        "/api/v1/removed-vaults/{}/bring-back",
+        id_of(&removed["vaults"][0])
+    );
+    let sent = json!({ "expected_registry_revision": list_revision(&data) });
+    is_done(&mut admin, "POST", &back, sent).await;
+    let garden = the_one_vault(&mut admin).await;
+    assert_eq!(garden["name"], "Garden");
+    assert_eq!(garden["access"]["manages"], true, "{garden}");
     instance.stop().await;
 }
 
