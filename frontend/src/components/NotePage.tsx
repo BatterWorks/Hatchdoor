@@ -1006,6 +1006,9 @@ export function NotePage({
   noteMovedRef.current = noteMoved;
   const addressEmptyRef = useRef(false);
   addressEmptyRef.current = addressEmpty;
+  /** The address names nothing because its whole Vault went, not the note. */
+  const vaultGoneRef = useRef(false);
+  vaultGoneRef.current = addressEmpty && emptyWithVault;
   const [movedLookup, setMovedLookup] = useState<MovedLookup>({
     kind: "pending",
   });
@@ -1021,6 +1024,7 @@ export function NotePage({
       return;
     }
     addressEmptyRef.current = true;
+    vaultGoneRef.current = why === "vault";
     setAddressEmpty(true);
     setEmptyWithVault(why === "vault");
     // Nothing on disk to compare with.
@@ -1469,7 +1473,8 @@ export function NotePage({
   /** The Vault takes saves again, or nobody could say that it does not. */
   const saveWithVaultBack = useCallback(() => {
     saveWithAccessBack();
-    if (addressEmptyRef.current) {
+    if (vaultGoneRef.current) {
+      vaultGoneRef.current = false;
       addressEmptyRef.current = false;
       setAddressEmpty(false);
       sendRefusedText();
@@ -1505,8 +1510,9 @@ export function NotePage({
         if (
           !onScreenRef.current ||
           noteKey !== currentNoteKeyRef.current ||
-          // News that came meanwhile has settled it.
-          (!accessLostRef.current && !addressEmptyRef.current)
+          // News that came meanwhile has settled it, or says that the note
+          // went, which is for the lookup to follow.
+          (!accessLostRef.current && !vaultGoneRef.current)
         ) {
           return;
         }
@@ -1521,6 +1527,7 @@ export function NotePage({
           // One reason went and the other came.
           accessLostRef.current = false;
           setAccessLost(false);
+          vaultGoneRef.current = false;
           addressEmptyRef.current = false;
           setAddressEmpty(false);
           flagSavingEnded(now);

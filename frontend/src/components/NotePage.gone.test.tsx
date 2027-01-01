@@ -936,6 +936,31 @@ describe("a note whose Vault goes while it is open (#1039)", () => {
       },
     );
 
+    it("still says that the note is gone, when its Vault alone came back", async () => {
+      const server = serve();
+      const { bump, router } = open();
+      await typeInSource("Typed in Source.\n");
+      server.vaultGone = true;
+      let tell = () => {};
+      server.beforeWord = new Promise((resolve) => (tell = resolve));
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await screen.findByText(/^Nothing was saved/);
+      await waitFor(() => expect(server.askedToWrite).toBe(1));
+      server.vaultGone = false;
+      server.slug = null;
+      bump(2);
+      await screen.findByText(/This note is no longer in the Vault\./);
+      await act(async () => tell());
+      await settle();
+      expect(
+        screen.getByText(/This note is no longer in the Vault\./),
+      ).toBeVisible();
+      await act(() => router.navigate("/"));
+      expect(listHeldDrafts()).toMatchObject([
+        { content: "Typed in Source.\n" },
+      ]);
+    });
+
     it.each(["slug", "vaultGone"] as const)(
       "takes the word of a Reload back once there is a version to load (%s)",
       async (reason) => {
