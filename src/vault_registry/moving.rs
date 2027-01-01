@@ -43,6 +43,9 @@ pub(crate) enum Purpose {
         /// There was a clone to move. One that still waited for its first
         /// download is not kept.
         downloaded: bool,
+        /// The change is known to be saved, and all that is left is the
+        /// original of a copy.
+        saved: bool,
     },
 }
 

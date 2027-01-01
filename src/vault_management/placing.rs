@@ -352,6 +352,7 @@ impl VaultCollectionManagement<'_> {
             purpose: Purpose::SetAside {
                 next: pending.next.clone(),
                 downloaded,
+                saved: false,
             },
         };
         *noted = Some(under_way.clone());
@@ -410,7 +411,8 @@ impl VaultCollectionManagement<'_> {
 /// the old source is gone. No edit takes that away before the change has ended
 /// ([`VaultCollectionManagement::end_earlier_set_aside`]).
 fn is_change_saved(under_way: &MoveUnderWay, listed: &VaultSource) -> bool {
-    !same_source_identity(&under_way.source, listed)
+    matches!(under_way.purpose, Purpose::SetAside { saved: true, .. })
+        || !same_source_identity(&under_way.source, listed)
 }
 
 /// [`is_change_saved`] as the list and the removed Vaults say now.
@@ -470,7 +472,12 @@ pub(super) fn end_set_aside(
     let MoveUnderWay {
         source,
         route,
-        purpose: Purpose::SetAside { next, downloaded },
+        purpose:
+            Purpose::SetAside {
+                next,
+                downloaded,
+                saved,
+            },
         ..
     } = under_way
     else {
@@ -478,7 +485,22 @@ pub(super) fn end_set_aside(
     };
     let words = |error: std::io::Error| error.to_string();
     if is_change_on_file(registry, vault_id, under_way)? {
-        return route.clear_up().map_err(words);
+        let cleared = route.clear_up().map_err(words);
+        // A later edit can give the Vault its old source again.
+        if cleared.is_err() && !saved {
+            let under_way = MoveUnderWay {
+                purpose: Purpose::SetAside {
+                    next: next.clone(),
+                    downloaded: *downloaded,
+                    saved: true,
+                },
+                ..under_way.clone()
+            };
+            registry
+                .note_move(vault_id, under_way)
+                .map_err(|error| error.to_string())?;
+        }
+        return cleared;
     }
     let home = match source {
         VaultSource::ManagedGit { .. } => None,

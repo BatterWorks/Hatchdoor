@@ -123,9 +123,10 @@ pub(crate) fn settle_stopped_moves(registry: &VaultRegistryStore, people: &Peopl
     for (vault_id, under_way) in moves {
         let route = &under_way.route;
         let settled = match &under_way.purpose {
-            Purpose::SetAside { .. } => {
-                // It belongs to the address the Vault had before (#802).
-                if is_change_on_file(registry, vault_id, &under_way) == Ok(true) {
+            Purpose::SetAside { saved, .. } => {
+                // It belongs to the address the Vault had before (#802), until
+                // the first start that gets here.
+                if !saved && is_change_on_file(registry, vault_id, &under_way) == Ok(true) {
                     forget_last_sync(registry, vault_id);
                 }
                 end_set_aside(registry, vault_id, &under_way)

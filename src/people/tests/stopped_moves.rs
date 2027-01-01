@@ -299,6 +299,7 @@ fn note(
         purpose: Purpose::SetAside {
             next: next.clone(),
             downloaded,
+            saved: false,
         },
     };
     let noted = store(data).note_move(id, under_way);
@@ -736,7 +737,8 @@ async fn a_change_that_was_made_is_known_as_made_while_its_disk_is_away() {
 
     start(&data, &stopped_clock()).await.stop().await;
     assert!(aside(&clone).join("Home.md").is_file());
-    assert!(noted(&data, id).is_some());
+    let purpose = noted(&data, id).expect("noted").purpose;
+    assert!(matches!(purpose, Purpose::SetAside { saved: true, .. }));
     assert_eq!(remembered.last_git_turn(id), None);
     assert!(aside(&gift).is_dir());
     let given = Purpose::Gift {
@@ -745,8 +747,25 @@ async fn a_change_that_was_made_is_known_as_made_while_its_disk_is_away() {
     };
     assert_eq!(noted(&data, garden).expect("noted").purpose, given);
 
+    // The next one leaves a sync with the new address alone.
+    let turn = GitTurnRecord {
+        completed_at: std::time::SystemTime::now(),
+        outcome: GitTurnOutcome::UpToDate,
+    };
+    remembered.record_git_turn(id, turn).expect("remembered");
     std::fs::rename(&away, &to).expect("and back");
     start(&data, &stopped_clock()).await.stop().await;
     assert!(!aside(&gift).exists());
     assert!(noted(&data, garden).is_none());
+    assert!(remembered.last_git_turn(id).is_some());
+
+    // Nor does one after the Vault got its old address again take the first
+    // change back.
+    save(&data, id, clone_in(&folder, NOTES, None));
+    copy(&aside(&clone), &clone.to);
+    start(&data, &stopped_clock()).await.stop().await;
+    assert!(noted(&data, id).is_none());
+    assert!(!aside(&clone).exists());
+    assert!(clone.to.join("Home.md").is_file());
+    assert!(home_clone::is_to_download(&folder));
 }
