@@ -49,6 +49,7 @@ import { formatWhen } from "./relativeTime";
 import { patchSettings, switchAgents } from "./settingsApi";
 import { KeptNotice } from "./SettingsPart";
 import { SettingsModal } from "./SettingsModal";
+import { isUnderIndex } from "./underIndex";
 import { useNoteUnsavedSettings } from "./unsavedSettings";
 import { UnsavedDrafts, type RestoreCreateDraft } from "./UnsavedDrafts";
 import { VaultSettingsDetail, VaultSettingsIndex } from "./VaultSettingsIndex";
@@ -519,11 +520,11 @@ export function SettingsPage({
     !showAccess &&
     !showRemoved &&
     !showDrafts;
-  // Below 900px the index stacks above the page it opens, so choosing a row
-  // changed nothing on screen (#844): bring the opened page into view.
+  // On a narrow page the index stacks above the page it opens, so choosing a
+  // row changed nothing on screen (#844): bring the opened page into view.
   const indexRef = useRef<HTMLElement>(null);
   const revealOpenedPage = () => {
-    if (!window.matchMedia?.("(max-width: 900px)")?.matches) {
+    if (!isUnderIndex(indexRef.current?.nextElementSibling)) {
       return;
     }
     const reveal = () =>
@@ -545,7 +546,7 @@ export function SettingsPage({
   const openedByAddress = addressedVaultId ?? pageParam;
   useEffect(() => {
     if ((openedByAddress || loadFailure) && !loading) revealOpenedPage();
-    // `revealOpenedPage` reads refs and the viewport only.
+    // `revealOpenedPage` reads refs and the drawn boxes only.
   }, [openedByAddress, loadFailure, loading]);
 
   const handleDiscardHeldDraft = (id: string) => {

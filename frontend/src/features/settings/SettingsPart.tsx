@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { isUnderIndex } from "./underIndex";
+
 export type Back = { label: string; onClick: () => void };
 
 /** The way back to the page this one was opened from. */
@@ -36,7 +38,7 @@ export function SettingsPart({
     if (!opened) {
       return;
     }
-    if (window.matchMedia("(max-width: 900px)").matches) {
+    if (isUnderIndex(main.current)) {
       main.current?.scrollIntoView?.({ block: "start" });
     }
   }, [opened]);

@@ -36,6 +36,16 @@
   overflow-wrap: anywhere;
 }
 
+/* In a column of 31rem or less the keys are lines (KeyLines.tsx). Above that,
+   what a mark says takes a second line before the table leaves the page: on one
+   line, "only reads for now" and "ends in less than an hour" need 38rem
+   together (#1095). */
+@container settings-main (max-width: 40rem) {
+  .key-table .vault-slot-condition {
+    white-space: normal;
+  }
+}
+
 .key-table small {
   display: block;
   margin-top: 0.15rem;
@@ -127,6 +137,34 @@
 
 .key-apps {
   flex-wrap: wrap;
+}
+
+/* One of its two options names the person the key is for, who can have 40
+   letters (#1095). A label wider than the whole line breaks. */
+.key-scope button {
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* What fits beside the other option depends on that name, which no width of
+   the page can tell, so the two stack when they do not fit. At 640px and
+   narrower the group always stacks (settings.css). The line between them is
+   the ground showing through, so it runs either way. */
+@media (min-width: 641px) {
+  .key-scope {
+    flex-wrap: wrap;
+    gap: 1px;
+    max-width: 100%;
+    box-sizing: border-box;
+    background: var(--rule);
+  }
+
+  .key-scope button {
+    flex: 1 1 auto;
+    max-width: 100%;
+    border: none;
+  }
 }
 
 .key-block {

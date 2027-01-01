@@ -14,7 +14,7 @@ function rule(selector: string, sheet = settingsCss): string {
   const css = sheet
     .replace(/\/\*[\s\S]*?\*\//g, "")
     // What holds at some widths only.
-    .replace(/^@media[^{]*\{[\s\S]*?^\}/gm, "");
+    .replace(/^@(?:media|container)[^{]*\{[\s\S]*?^\}/gm, "");
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const found = [
     ...css.matchAll(new RegExp(`(?<=^|})\\s*${escaped}\\s*\\{([^}]*)\\}`, "g")),
@@ -116,9 +116,9 @@ describe("the box of an unsaved draft (#1078)", () => {
     ).toMatch(/white-space:\s*nowrap;/);
   });
 
-  it("gives its list of Vaults less room before its label, beside it only", () => {
-    expect(settingsCss).toMatch(
-      /@media \(min-width: 901px\) \{\s*\.settings-draft-destination \{\s*grid-template-columns: minmax\(min-content, 1fr\) minmax\(0, 21\.5rem\);/,
+  it("gives its list of Vaults less room before its label", () => {
+    expect(rule(".settings-draft-destination")).toMatch(
+      /grid-template-columns: minmax\(min-content, 1fr\) minmax\(0, 21\.5rem\);/,
     );
   });
 });

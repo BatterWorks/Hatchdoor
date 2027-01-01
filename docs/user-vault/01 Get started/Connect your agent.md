@@ -160,7 +160,7 @@ Only an admin can choose **Admin**, for an agent of their own. Such a key always
 
 ## Change or cancel a key
 
-**Agent keys** on your own page lists your keys: what each may do, on which Vaults, when it was last used and until when it works. Select a key to change its name, its level, its Vaults or its end date. The agent keeps the same key, so there is nothing to paste again. Letting a key do more, or reach more Vaults, asks for the code from your phone.
+**Agent keys** on your own page lists your keys: what each may do, on which Vaults, when it was last used and until when it works. On a phone or in a narrow window the list has only the level, the last use and a word when something needs a look, and the rest shows once you select the key. Select a key to change its name, its level, its Vaults or its end date. The agent keeps the same key, so there is nothing to paste again. Letting a key do more, or reach more Vaults, asks for the code from your phone.
 
 What a key may do stops where you stop. A key at **Read and write** only reads a Vault that you can only read. When you lose a Vault, your keys lose it at the next call.
 

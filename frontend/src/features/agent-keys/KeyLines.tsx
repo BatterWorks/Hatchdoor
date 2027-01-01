@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { useIsMobile } from "../../hooks/useIsMobile";
+import { useIsNarrow } from "../../hooks/useIsNarrow";
 import { sayRefusal } from "../../lib/nothingChanges";
 import { OpenLine, SettingsLine } from "../settings";
 import { capital, lastUsed, onDay, say } from "../signing-in";
@@ -135,7 +136,12 @@ export function SharedTokenNotice({
 
 const From2x = () => <span className="settings-tag">from 2.x</span>;
 
-/** The reader's own keys: a table, and on a phone a line for each. */
+/** What the table needs at most, in rem, once its marks wrap: a key that is held
+ * and ends soon, beside one last used in September (#1095). */
+const TABLE_WIDTH = 31;
+
+/** The reader's own keys: a table, and on a phone or in a narrow column a line
+ * for each. */
 export function OwnKeys({
   keys,
   switches,
@@ -147,6 +153,7 @@ export function OwnKeys({
   onOpen: (key: AgentKey) => void;
 }) {
   const onPhone = useIsMobile(640);
+  const [column, isNarrow] = useIsNarrow(TABLE_WIDTH);
   const namesOf = useNamesOf();
   if (keys.length === 0) {
     return (
@@ -157,104 +164,110 @@ export function OwnKeys({
       </p>
     );
   }
-  if (onPhone) {
-    return keys.map((key) => {
-      const soon = endsIn(key);
-      return (
-        <OpenLine
-          key={key.id}
-          title={key.name}
-          summary={
-            key.ended
-              ? `Ended on ${onDay(key.ends_at ?? "")}`
-              : `${KEY_LEVELS[key.level]} · ${usedWhen(key)}`
-          }
-          mark={
-            soon ? (
-              <Pill>ends in {soon}</Pill>
-            ) : isHeld(key, switches) ? (
-              <Held />
-            ) : null
-          }
-          onOpen={() => onOpen(key)}
-        />
-      );
-    });
-  }
-  return (
-    <table className="key-table">
-      <thead>
-        <tr>
-          <th scope="col">Key</th>
-          <th scope="col">What it may do</th>
-          <th scope="col">Vaults</th>
-          <th scope="col">Last used</th>
-          <th scope="col">Until</th>
-        </tr>
-      </thead>
-      <tbody>
+  if (onPhone || isNarrow) {
+    return (
+      <div ref={column}>
         {keys.map((key) => {
           const soon = endsIn(key);
           return (
-            <tr key={key.id} data-ended={key.ended}>
-              <th scope="row">
-                {key.ended ? (
-                  key.name
-                ) : (
-                  <button
-                    type="button"
-                    className="settings-link"
-                    onClick={() => onOpen(key)}
-                  >
-                    {key.name}
-                  </button>
-                )}
-                {key.from_2x ? (
-                  <>
-                    {" "}
-                    <From2x />
-                  </>
-                ) : null}
-                <small>{madeOn(key)}</small>
-              </th>
-              <td>
-                {KEY_LEVELS[key.level]}
-                {isHeld(key, switches) ? (
-                  <>
-                    <br />
-                    <Held />
-                  </>
-                ) : null}
-              </td>
-              <td>
-                {key.vaults === "every"
-                  ? "All you can reach"
-                  : (namesOf(key.vaults) ?? "None you can reach now")}
-              </td>
-              <td>
-                {key.last_used_at
-                  ? capital(lastUsed(key.last_used_at))
-                  : "Not yet"}
-              </td>
-              <td>
-                {key.ended ? (
-                  <>
-                    Ended {onDay(key.ends_at ?? "")}{" "}
-                    <Clear agentKey={key} you />
-                  </>
-                ) : soon ? (
+            <OpenLine
+              key={key.id}
+              title={key.name}
+              summary={
+                key.ended
+                  ? `Ended on ${onDay(key.ends_at ?? "")}`
+                  : `${KEY_LEVELS[key.level]} · ${usedWhen(key)}`
+              }
+              mark={
+                soon ? (
                   <Pill>ends in {soon}</Pill>
-                ) : key.ends_at ? (
-                  onDay(key.ends_at)
-                ) : (
-                  "No end date"
-                )}
-              </td>
-            </tr>
+                ) : isHeld(key, switches) ? (
+                  <Held />
+                ) : null
+              }
+              onOpen={() => onOpen(key)}
+            />
           );
         })}
-      </tbody>
-    </table>
+      </div>
+    );
+  }
+  return (
+    <div ref={column}>
+      <table className="key-table">
+        <thead>
+          <tr>
+            <th scope="col">Key</th>
+            <th scope="col">What it may do</th>
+            <th scope="col">Vaults</th>
+            <th scope="col">Last used</th>
+            <th scope="col">Until</th>
+          </tr>
+        </thead>
+        <tbody>
+          {keys.map((key) => {
+            const soon = endsIn(key);
+            return (
+              <tr key={key.id} data-ended={key.ended}>
+                <th scope="row">
+                  {key.ended ? (
+                    key.name
+                  ) : (
+                    <button
+                      type="button"
+                      className="settings-link"
+                      onClick={() => onOpen(key)}
+                    >
+                      {key.name}
+                    </button>
+                  )}
+                  {key.from_2x ? (
+                    <>
+                      {" "}
+                      <From2x />
+                    </>
+                  ) : null}
+                  <small>{madeOn(key)}</small>
+                </th>
+                <td>
+                  {KEY_LEVELS[key.level]}
+                  {isHeld(key, switches) ? (
+                    <>
+                      <br />
+                      <Held />
+                    </>
+                  ) : null}
+                </td>
+                <td>
+                  {key.vaults === "every"
+                    ? "All you can reach"
+                    : (namesOf(key.vaults) ?? "None you can reach now")}
+                </td>
+                <td>
+                  {key.last_used_at
+                    ? capital(lastUsed(key.last_used_at))
+                    : "Not yet"}
+                </td>
+                <td>
+                  {key.ended ? (
+                    <>
+                      Ended {onDay(key.ends_at ?? "")}{" "}
+                      <Clear agentKey={key} you />
+                    </>
+                  ) : soon ? (
+                    <Pill>ends in {soon}</Pill>
+                  ) : key.ends_at ? (
+                    onDay(key.ends_at)
+                  ) : (
+                    "No end date"
+                  )}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 }
 

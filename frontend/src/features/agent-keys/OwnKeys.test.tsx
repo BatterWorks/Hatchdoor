@@ -341,6 +341,61 @@ describe("the list", () => {
     await waitFor(() => expect(screen.queryByText("Old laptop")).toBeNull());
   });
 
+  it("is a line for each key where the column is too narrow for the table (#1095)", async () => {
+    let width = 496;
+    let resized = () => {};
+    let watched: Element | null = null;
+    const column = () =>
+      document.querySelector(".settings-main .key-table, .settings-open-line")
+        ?.parentElement;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(run: () => void) {
+          resized = run;
+        }
+        observe(box: Element) {
+          watched = box;
+        }
+        disconnect() {
+          watched = null;
+        }
+      },
+    );
+    const drawn = vi
+      .spyOn(Element.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: Element) {
+        return new DOMRect(0, 0, this === column() ? width : 2000, 100);
+      });
+    try {
+      await serverWith({ agent_keys: [aKey(), PICKED] });
+      show("keys");
+      expect(
+        await screen.findByRole("button", { name: /Garden robot/ }),
+      ).toHaveTextContent("Read · not used yet");
+      expect(screen.queryByRole("table")).toBeNull();
+      expect(watched).toBe(column());
+      // And back, when the sidebar is dragged or the window made wider. Not
+      // within a scrollbar's width, or the two forms could take turns.
+      width = 515;
+      act(() => resized());
+      expect(screen.queryByRole("table")).toBeNull();
+      width = 521;
+      act(() => resized());
+      expect(screen.getByRole("table")).toBeVisible();
+      expect(watched).toBe(column());
+      width = 497;
+      act(() => resized());
+      expect(screen.getByRole("table")).toBeVisible();
+      width = 300;
+      act(() => resized());
+      expect(screen.queryByRole("table")).toBeNull();
+    } finally {
+      drawn.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("marks what the server's switch holds at reading", async () => {
     await serverWith({
       agent_keys: [aKey(), PICKED],

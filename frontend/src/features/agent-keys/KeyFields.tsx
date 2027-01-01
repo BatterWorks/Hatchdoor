@@ -174,7 +174,7 @@ export function KeyFields({
         ) : (
           <>
             <div
-              className="settings-segmented settings-segmented-stackable"
+              className="settings-segmented settings-segmented-stackable key-scope"
               role="group"
               aria-label="Which Vaults"
             >
