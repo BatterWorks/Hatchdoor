@@ -56,6 +56,10 @@ function serve() {
     /** The reader may read the Vault and no longer change it. */
     readOnly: false,
     refused: 0,
+    /** How often the page asked whether it may write. */
+    askedToWrite: 0,
+    /** The server says that the reader may write, and refuses every save. */
+    contradictsItself: false,
     lookupFails: false,
     /** Hears where the page asks the note went, and gets no answer. */
     unansweredLookup: undefined as (() => void) | undefined,
@@ -93,8 +97,13 @@ function serve() {
         404,
       );
     }
+    if (url.endsWith("/write-capabilities")) {
+      server.askedToWrite += 1;
+      return json({ enabled: !server.readOnly || server.contradictsItself });
+    }
     if (server.readOnly && init?.method === "PUT") {
       server.refused += 1;
+      await server.beforeWrite;
       return json(
         { code: "vault_access_too_low", message: "No", retryable: false },
         403,
@@ -631,6 +640,188 @@ describe("a note whose Vault goes while it is open (#1039)", () => {
     list([VAULT]);
     bump(3);
     expect(await screen.findByText("Saved by itself.")).toBeVisible();
+  });
+
+  const ONLY_READ = /You can only read this Vault now\./;
+
+  /** Holds back the answer to the next save. */
+  function holdSave(server: ReturnType<typeof serve>) {
+    let answer = () => {};
+    server.beforeWrite = new Promise((resolve) => (answer = resolve));
+    return async () => {
+      server.beforeWrite = undefined;
+      await act(async () => answer());
+      await settle();
+    };
+  }
+
+  describe("and saving stops or starts again (#1071)", () => {
+    async function openStatus(server: ReturnType<typeof serve>) {
+      server.content = "---\nstatus: draft\n---\nAs it was.\n";
+      const page = open();
+      page.list([VAULT]);
+      await editor();
+      fireEvent.click(screen.getByRole("button", { name: /Properties/ }));
+      fireEvent.click(await screen.findByText("draft"));
+      const field = await screen.findByDisplayValue("draft");
+      server.readOnly = true;
+      page.allowWriting(false);
+      page.list([READ_ONLY]);
+      await settle();
+      expect(await editor()).toBeVisible();
+      return field;
+    }
+    const noEditor = () =>
+      expect(screen.queryByRole("textbox", { name: "Note body" })).toBeNull();
+
+    it("shows the reading view once an unchanged field closes", async () => {
+      const server = serve();
+      const field = await openStatus(server);
+      fireEvent.blur(field);
+      noEditor();
+      expect(screen.getByText("As it was.")).toBeVisible();
+      await settle();
+      expect(server.refused).toBe(0);
+      expect(screen.queryByText(ONLY_READ)).toBeNull();
+    });
+
+    it("keeps what was typed in the field when it closes", async () => {
+      const server = serve();
+      const field = await openStatus(server);
+      fireEvent.change(field, { target: { value: "half a thought" } });
+      fireEvent.keyDown(field, { key: "Enter" });
+      expect(await screen.findByText(ONLY_READ)).toBeVisible();
+      await waitFor(() =>
+        expect(loadNoteDraft("v", PATH)?.content).toContain("half a thought"),
+      );
+      expect(await editor()).toBeVisible();
+    });
+
+    it("shows the reading view once an unchanged Source closes", async () => {
+      const server = serve();
+      const { allowWriting, list } = open();
+      list([VAULT]);
+      await editor();
+      fireEvent.click(screen.getByRole("button", { name: "Source" }));
+      await screen.findByLabelText("Markdown content");
+      server.readOnly = true;
+      allowWriting(false);
+      list([READ_ONLY]);
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await settle();
+      noEditor();
+    });
+
+    it("saves text whose refusal comes after writing is back", async () => {
+      const server = serve();
+      const { allowWriting, bump } = open();
+      await editor();
+      server.readOnly = true;
+      const answer = holdSave(server);
+      await type("Typed after.\n");
+      allowWriting(false);
+      server.readOnly = false;
+      allowWriting(true);
+      bump(2);
+      await settle();
+      await answer();
+      await waitFor(() => expect(server.content).toBe("Typed after.\n"));
+      await waitFor(() => expect(screen.queryByText(ONLY_READ)).toBeNull());
+      expect(server.refused).toBe(1);
+      expect(server.writes).toBe(1);
+      expect(loadNoteDraft("v", PATH)).toBeNull();
+    });
+
+    it("asks once, and sends nothing, while the reader may only read", async () => {
+      const server = serve();
+      open();
+      await editor();
+      server.readOnly = true;
+      await type("Typed after.\n");
+      await screen.findByText(ONLY_READ);
+      await settle();
+      expect(server.askedToWrite).toBe(1);
+      expect(server.refused).toBe(1);
+    });
+
+    it("sends it once more, not for ever, when that is refused too", async () => {
+      const server = serve();
+      open();
+      await editor();
+      server.readOnly = true;
+      server.contradictsItself = true;
+      await type("Typed after.\n");
+      await settle();
+      await settle();
+      expect(server.refused).toBe(2);
+      expect(screen.getByText(ONLY_READ)).toBeVisible();
+      await waitFor(() =>
+        expect(loadNoteDraft("v", PATH)?.content).toBe("Typed after.\n"),
+      );
+      expect(server.refused).toBe(2);
+    });
+
+    it("takes the word back in Source, and leaves saving to Save", async () => {
+      const server = serve();
+      open();
+      await typeInSource("Typed in Source.\n");
+      server.readOnly = true;
+      const answer = holdSave(server);
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await settle();
+      server.readOnly = false;
+      await answer();
+      await waitFor(() => expect(screen.queryByText(ONLY_READ)).toBeNull());
+      expect(screen.queryByText(/Nothing was saved/)).toBeNull();
+      expect(server.writes).toBe(0);
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(server.content).toBe("Typed in Source.\n"));
+    });
+
+    it("leaves the next note alone when the answer comes after leaving", async () => {
+      const server = serve();
+      const { router } = open();
+      await editor();
+      server.readOnly = true;
+      await type("Typed after.\n");
+      await act(() => router.navigate("/v/v/n/other"));
+      server.readOnly = false;
+      await screen.findByText("Another note.");
+      await settle();
+      expect(server.writes).toBe(0);
+      expect(screen.queryByText(ONLY_READ)).toBeNull();
+    });
+
+    it("saves text refused for a Vault that is back by then", async () => {
+      const server = serve();
+      open();
+      await editor();
+      server.vaultGone = true;
+      const answer = holdSave(server);
+      await type("Typed after.\n");
+      server.vaultGone = false;
+      await answer();
+      await waitFor(() => expect(server.content).toBe("Typed after.\n"));
+      await waitFor(() => expect(screen.queryByText(NOT_SAVING)).toBeNull());
+      expect(server.writes).toBe(1);
+    });
+
+    it("takes that word back in Source, too", async () => {
+      const server = serve();
+      open();
+      await typeInSource("Typed in Source.\n");
+      server.vaultGone = true;
+      const answer = holdSave(server);
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await settle();
+      server.vaultGone = false;
+      await answer();
+      await waitFor(() =>
+        expect(screen.queryByText(/is no longer shared with you/)).toBeNull(),
+      );
+      expect(screen.queryByText(/Nothing was saved/)).toBeNull();
+      expect(server.content).toBe("As it was.\n");
+    });
   });
 
   it("says so in Source, and of a Save there", async () => {

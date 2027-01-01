@@ -84,6 +84,9 @@
 - The text of a commit has another form. It had one line for each summary an agent gave, and now has one for each write, with the note, who made it and then the summary. The first line and the `Hatchdoor-Origin:` lines are as they were. A script that reads the old summary lines needs a change. [#1044]
 - Hatchdoor refuses to start a public demo with agent access on only while no demo person is picked, where it always refused. It also refuses when the files that hold the people of the server are damaged or missing, or when nobody has the name in `HATCHDOOR_DEMO_PERSON`. The addresses of the sign-in page and of setup, invite and reset links lead to the front page of a demo.When a search or a note fails there, visitors no longer read the reason, which could name a folder of the server or the address of an external search model. [#1052]
 
+### Fixed
+- A note that is open keeps up with whether you may save in it. Text you typed on while another note had its address, and an earlier save was not answered yet, could show as saved and then wait for your next keystroke once the address was back. It now stays unsaved and is sent by itself. When your access to a Vault ends and comes back within a moment, the notice that you can only read it, or that it is no longer shared with you, goes away and your text is saved. When you lose the right to write while a property's field is open, closing that field without a change shows the note for reading at once. [#1071]
+
 [#1034]: https://github.com/BatterWorks/Hatchdoor/issues/1034
 [#1035]: https://github.com/BatterWorks/Hatchdoor/issues/1035
 [#1036]: https://github.com/BatterWorks/Hatchdoor/issues/1036
@@ -106,6 +109,7 @@
 [#1053]: https://github.com/BatterWorks/Hatchdoor/issues/1053
 [#1054]: https://github.com/BatterWorks/Hatchdoor/issues/1054
 [#1062]: https://github.com/BatterWorks/Hatchdoor/issues/1062
+[#1071]: https://github.com/BatterWorks/Hatchdoor/issues/1071
 
 ## v2.12.1 - 2026-12-30
 

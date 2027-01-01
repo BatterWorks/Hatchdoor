@@ -2429,6 +2429,45 @@ describe("a read answered after the page got its own text (#1008)", () => {
     expect(await bodyText()).toBe("Mine.\n");
   });
 
+  // The pause, leaving the editor and Ctrl+S each hand the text to autosave,
+  // which takes none while the address is another file's (#1071).
+  it.each(["a pause", "leaving the editor", "Ctrl+S"])(
+    "sends text that a save's late answer did not cover, after %s",
+    async (how) => {
+      const server = serve();
+      const page = open();
+      await editor();
+      const answerRead = hold(server, "beforeRead");
+      page.bump(2);
+      await settle();
+      const answerSave = hold(server, "beforeAnswer");
+      await type("Mine.\n");
+      await waitFor(() => expect(server.content).toBe("Mine.\n"));
+      server.path = "Else/Plan";
+      await answerRead();
+      expect(screen.getByText(/opens a different file/)).toBeInTheDocument();
+      await type("Mine, and on.\n", how === "leaving the editor");
+      if (how === "a pause") {
+        await wait(2_100);
+      } else if (how === "Ctrl+S") {
+        fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+      }
+      await answerSave();
+      expect(screen.queryByText(/^Saved /)).not.toBeInTheDocument();
+      expect(server.writes).toEqual(["Mine.\n"]);
+      server.path = "Plan";
+      page.bump(3);
+      await waitFor(() =>
+        expect(server.writes).toEqual(["Mine.\n", "Mine, and on.\n"]),
+      );
+      await heardOfSave();
+      await settle();
+      expect(server.writes).toHaveLength(2);
+      expect(server.content).toBe("Mine, and on.\n");
+      expect(await bodyText()).toBe("Mine, and on.\n");
+    },
+  );
+
   it("sends it once Source is closed, when Source was open by then", async () => {
     const server = serve();
     const { giveBack } = await lendAddress(server);

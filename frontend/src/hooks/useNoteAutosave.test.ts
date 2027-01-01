@@ -101,6 +101,42 @@ describe("useNoteAutosave", () => {
     expect(save).toHaveBeenLastCalledWith("newer", "h1");
   });
 
+  it.each([
+    ["a pause", "touch"],
+    ["a commit", "commit"],
+  ] as const)(
+    "keeps text unsaved that %s ended while saving was off (#1071)",
+    async (_, by) => {
+      let finish!: (result: { content_hash: string }) => void;
+      const save = vi.fn(
+        () =>
+          new Promise<{ content_hash: string }>((resolve) => {
+            finish = resolve;
+          }),
+      );
+      const hook = renderHook(
+        ({ enabled }) =>
+          useNoteAutosave({ noteKey: "a", baseHash: "h0", enabled, save }),
+        { initialProps: { enabled: true } },
+      );
+      act(() => hook.result.current.commit("first"));
+      hook.rerender({ enabled: false });
+      act(() => hook.result.current[by]("newer"));
+      act(() => vi.advanceTimersByTime(2_000));
+      await act(async () => finish({ content_hash: "h1" }));
+      expect(hook.result.current.hasUnsaved()).toBe(true);
+      expect(hook.result.current.status).not.toBe("saved");
+      expect(save).toHaveBeenCalledTimes(1);
+
+      hook.rerender({ enabled: true });
+      await act(async () => hook.result.current.flushNow());
+      expect(save).toHaveBeenLastCalledWith("newer", "h1");
+      await act(async () => finish({ content_hash: "h2" }));
+      expect(hook.result.current.hasUnsaved()).toBe(false);
+      expect(hook.result.current.status).toBe("saved");
+    },
+  );
+
   it("warns before unloading refused edits, but not a saved document", async () => {
     const save = vi.fn().mockRejectedValue(new Error("unavailable"));
     const { hook } = setup(save);

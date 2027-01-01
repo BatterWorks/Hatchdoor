@@ -248,7 +248,13 @@ export function useNoteAutosave({
     // that drains out of the queue afterwards belongs to a page that is still
     // here, so it goes by the ordinary awaited route.
     async (next: string | null, sendFirst?: Sender) => {
-      if (next === null || !enabled || stoppedRef.current) {
+      if (next === null || stoppedRef.current) {
+        return;
+      }
+      if (!enabled) {
+        // Kept, or the end of a save still out takes it for saved (#1071).
+        // The page sends it once saving is on again.
+        pendingRef.current = next;
         return;
       }
       // A write takes about a second against a real vault and every content

@@ -7583,7 +7583,8 @@ reports no blur for a field it removes, so `PropertyInput` commits a changed
 value from a layout effect's cleanup, and `NoteProperties` is keyed by the note
 key so that this runs in the render that changes the note. On `beforeunload`,
 `pagehide` and a hidden tab the page asks the open field for its value
-(`openFieldRef`), from listeners registered ahead of its own others and
+(through the function `NoteProperties`' `onFieldOpen` gave it, `null` once the
+field has closed, which also ends editing where writing ended meanwhile, #1071), from listeners registered ahead of its own others and
 autosave's, since Chrome runs them in that order whatever their capture flag,
 and the field stays open; `onChange`'s `fieldOpen` says so, and the
 page then lets autosave's idle pause hold it, which its unload send picks up.
@@ -7593,7 +7594,12 @@ When the slug names no note, by a save or a read refused with `note_not_found`,
 **Open it** notice, no note gives one that says so with no **Try again** and
 stops the clock's retries, and no answer keeps the generic notice, where Source
 says so and offers another look. The next revision that finds a note at the
-address sends text typed in place again, or clears Source's notice. Closing
+address sends text typed in place again, or clears Source's notice. A save refused
+with `vault_not_found` or `vault_access_too_low` can be answered after the Vault
+or the access is back, so the page then looks once for itself
+(`lookAgainAfterRefusal`, #1071): it reads the note again, or asks
+`write-capabilities`, and does the same when it may save. It does not look again
+before the next revision or change of write mode. Closing
 Source without saving leaves unsaved text typed in place, and its draft, alone. Source
 beside the page's own saves (#990): it opens on unsaved text typed in place
 rather than on a stored draft, its base hash follows a save only over the hash
@@ -7874,7 +7880,8 @@ path as it does in Reading view and a click on `[[Note#Heading]]` opens the
 note at the heading), autosave
 scheduling and save state (#628: the two-second deadline survives callback
 rerenders, pending text retains its base hash, `hasUnsaved()` reports pending
-or refused text synchronously, and `onSaved(result, content, sentAgainst)`
+or refused text synchronously, text handed over while `enabled` is off stays
+pending and unsaved until the page sends it (#1071), and `onSaved(result, content, sentAgainst)`
 names the exact text confirmed and the hash it was written against (#695);
 the note page sends by `writeApi.ts`'s `saveNoteText`, which reads the note after
 a conflict and counts the save as landed when the note holds that very text, #1010; Saved is withheld while newer typing is pending, and unsaved

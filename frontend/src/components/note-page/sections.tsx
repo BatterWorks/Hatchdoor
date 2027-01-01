@@ -3,7 +3,6 @@ import {
   useRef,
   useState,
   type ReactNode,
-  type RefObject,
 } from "react";
 import { revealHeadingRow } from "./dom";
 import { Link } from "react-router-dom";
@@ -28,7 +27,7 @@ export function NoteProperties({
   onToggleCollapsed,
   onTagSelect,
   onChange,
-  openFieldRef,
+  onFieldOpen,
   actions,
 }: {
   properties: Record<string, FrontmatterValue>;
@@ -45,9 +44,10 @@ export function NoteProperties({
   /** `fieldOpen`: the value is handed over because the page may be closing,
    * and the reader has not left the field. */
   onChange?: (next: string, fieldOpen: boolean) => void;
-  /** Set while a property's field is open, to a function that hands over what
-   * is typed in it. The page calls it when it may be closing. */
-  openFieldRef?: RefObject<(() => void) | null>;
+  /** Told when a property's field opens, with a function that hands over what
+   * is typed in it, and `null` once it has closed. The page calls that function
+   * when it may be closing. */
+  onFieldOpen?: (handOver: (() => void) | null) => void;
   /** The page's own controls (save state, Edit), shown at the end of this
    * section's heading line. */
   actions?: ReactNode;
@@ -164,7 +164,7 @@ export function NoteProperties({
                     setEditingKey(null);
                     writeProperty(key, next, false);
                   }}
-                  openFieldRef={openFieldRef}
+                  onFieldOpen={onFieldOpen}
                   onHandOver={(next) => writeProperty(key, next, true)}
                 />
               ) : (
@@ -205,7 +205,7 @@ function PropertyInput({
   propertyName,
   onCommit,
   onHandOver,
-  openFieldRef,
+  onFieldOpen,
 }: {
   initialValue: string;
   propertyName: string;
@@ -213,7 +213,7 @@ function PropertyInput({
   onCommit: (value: string) => void;
   /** The page may be closing with the field still open. */
   onHandOver: (value: string) => void;
-  openFieldRef?: RefObject<(() => void) | null>;
+  onFieldOpen?: (handOver: (() => void) | null) => void;
 }) {
   const [value, setValue] = useState(initialValue);
   const ref = useRef<HTMLInputElement | null>(null);
@@ -246,21 +246,19 @@ function PropertyInput({
   );
 
   useLayoutEffect(() => {
-    if (!openFieldRef) {
+    if (!onFieldOpen) {
       return;
     }
-    openFieldRef.current = () => {
+    onFieldOpen(() => {
       const { value, onHandOver } = latestRef.current;
       if (value !== givenRef.current) {
         givenRef.current = value;
         inPassingRef.current = true;
         onHandOver(value);
       }
-    };
-    return () => {
-      openFieldRef.current = null;
-    };
-  }, [openFieldRef]);
+    });
+    return () => onFieldOpen(null);
+  }, [onFieldOpen]);
 
   return (
     <input

@@ -67,6 +67,7 @@ import type {
 } from "../types";
 import {
   describeWriteOutcome,
+  getWriteCapabilities,
   isConflictError,
   isNoteMovedError,
   savingEndedBy,
@@ -511,6 +512,7 @@ export function NotePage({
   const [accessLost, setAccessLost] = useState(false);
   const accessLostRef = useRef(false);
   accessLostRef.current = accessLost;
+  const askedAfterRefusalRef = useRef(false);
   const [editorError, setEditorError] = useState<string | null>(null);
   const [inlineDirty, setInlineDirty] = useState(false);
   // The live editor has focus: text may be sitting in it that no save has
@@ -903,6 +905,12 @@ export function NotePage({
   // long as the page lives: Chrome runs a window's own `beforeunload` and
   // `pagehide` listeners in the order they were added, capture or not.
   const openFieldRef = useRef<(() => void) | null>(null);
+  // State too, so that the page is drawn again when the field closes (#1071).
+  const [fieldOpen, setFieldOpen] = useState(false);
+  const handleFieldOpen = useCallback((handOver: (() => void) | null) => {
+    openFieldRef.current = handOver;
+    setFieldOpen(handOver !== null);
+  }, []);
 
   // Writing can end while somebody types. The editor and autosave stay until
   // that text is saved or refused, since taking them away would drop it with
@@ -916,10 +924,7 @@ export function NotePage({
     (!demoMode &&
       !autosaveDemoRefusal &&
       wroteInRef.current === noteKey &&
-      (inlineDirty ||
-        isEditing ||
-        editorFocused ||
-        openFieldRef.current !== null));
+      (inlineDirty || isEditing || editorFocused || fieldOpen));
   const mayOnlyRead = !mayWrite && activeVault?.access?.level === "read";
   const accessEnded =
     !noteMoved &&
@@ -987,10 +992,14 @@ export function NotePage({
   /** The server said the slug names no note: ask who is at the opened path,
    * again if it was asked before. */
   const flagSavingEnded = useCallback((why: SavingEnded) => {
+    // The refs at once: an answer to `lookAgainAfterRefusal` can be there
+    // before the page is drawn.
     if (why === "access") {
+      accessLostRef.current = true;
       setAccessLost(true);
       return;
     }
+    addressEmptyRef.current = true;
     setAddressEmpty(true);
     setEmptyWithVault(why === "vault");
     // Nothing on disk to compare with.
@@ -1401,6 +1410,41 @@ export function NotePage({
     }
   }, [flagSavingEnded, noteKey, notePath, tookSameText]);
 
+  const saveWithAccessBack = useCallback(() => {
+    if (!accessLostRef.current) {
+      return;
+    }
+    accessLostRef.current = false;
+    setAccessLost(false);
+    if (editingRef.current) {
+      setEditorError(null);
+    } else {
+      autosaveRef.current?.retry(latestContentRef.current);
+    }
+  }, []);
+
+  /** A save was refused because its writer lost the Vault, or may only read it.
+   * Both can be over before that answer arrives, and the page has heard so by
+   * then, so it looks once for itself (#1071). Once until the next news of the
+   * Vaults: a server that says yes and refuses is not asked for ever. */
+  const lookAgainAfterRefusal = useCallback(
+    async (why: SavingEnded) => {
+      if (why === "note" || askedAfterRefusalRef.current) {
+        return;
+      }
+      askedAfterRefusalRef.current = true;
+      if (why === "vault") {
+        await flagIfChangedOnDisk();
+        return;
+      }
+      const answer = await getWriteCapabilities(vaultId).catch(() => null);
+      if (answer?.enabled && noteKey === currentNoteKeyRef.current) {
+        saveWithAccessBack();
+      }
+    },
+    [flagIfChangedOnDisk, noteKey, saveWithAccessBack, vaultId],
+  );
+
   // Ctrl+S or ⌘S while writing in place saves now. The page saves by itself
   // after a pause, but the habit is older than autosave, and unhandled the
   // key opened the browser's own "Save page" box over the note (#844).
@@ -1477,6 +1521,7 @@ export function NotePage({
     setAskLeaveSource(false);
     setAddressEmpty(false);
     setAccessLost(false);
+    askedAfterRefusalRef.current = false;
     setEditorError(null);
     setSaving(false);
     setInlineDirty(false);
@@ -1584,16 +1629,11 @@ export function NotePage({
   // Text refused because the reader could only read is sent again once they
   // may write, and not at every change of the collection meanwhile.
   useEffect(() => {
-    if (!mayWrite || !accessLostRef.current) {
-      return;
+    askedAfterRefusalRef.current = false;
+    if (mayWrite) {
+      saveWithAccessBack();
     }
-    setAccessLost(false);
-    if (editingRef.current) {
-      setEditorError(null);
-    } else {
-      autosaveRef.current?.retry(latestContentRef.current);
-    }
-  }, [mayWrite, vaultRevision]);
+  }, [mayWrite, saveWithAccessBack, vaultRevision]);
 
   // No visit offers an edit of a note its reader cannot change, so one that
   // waits for the note goes where Settings lists it.
@@ -2008,6 +2048,7 @@ export function NotePage({
       }
       if (why) {
         flagSavingEnded(why);
+        void lookAgainAfterRefusal(why);
         return;
       }
       if (onDemoRefusal?.(error)) {
@@ -2019,6 +2060,7 @@ export function NotePage({
     [
       flagSavingEnded,
       holdDraftIfGone,
+      lookAgainAfterRefusal,
       onDemoRefusal,
       openPathAtRender,
       slug,
@@ -3512,6 +3554,7 @@ export function NotePage({
         );
       } else if (saveEndedBy) {
         flagSavingEnded(saveEndedBy);
+        void lookAgainAfterRefusal(saveEndedBy);
         setEditorError(
           saveEndedBy === "note"
             ? "There is no note at this address any more, so nothing was saved. Your text is still here."
@@ -3974,7 +4017,7 @@ export function NotePage({
             content={note.content}
             editable={inlineEditingEnabled}
             onChange={handlePropertiesChange}
-            openFieldRef={openFieldRef}
+            onFieldOpen={handleFieldOpen}
             collapsed={propertiesCollapsed}
             onToggleCollapsed={togglePropertiesCollapsed}
             onTagSelect={(tag) => onTagSelect(tag, vaultId)}
