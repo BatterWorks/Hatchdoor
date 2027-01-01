@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 
 // Test files share one jsdom and one module cache per worker (`isolate: false`
@@ -11,6 +11,15 @@ import { afterEach, vi } from "vitest";
 // in node_modules are loaded by Node, not Vitest, and are not reset: the
 // imports above are the same instances the test file gets.
 vi.resetModules();
+
+// How long `findBy...` and `waitFor` wait for something that does not come.
+// A busy machine needs more than the default second to draw a page (#1065).
+// It stays below the 5 seconds after which the app sends a failed save again
+// by itself, and below `testTimeout` in vite.config.ts, so that a wait ends
+// first and names what was missing. A test that the app's own save after two
+// seconds could pass calls `withoutTimer` from ./timing. `vi.waitFor` keeps a
+// limit of its own: use these.
+configure({ asyncUtilTimeout: 4_000 });
 
 // Stylesheets an earlier file imported. `css: true` injects them into the
 // head, and they can hide elements from role queries here. Modules this

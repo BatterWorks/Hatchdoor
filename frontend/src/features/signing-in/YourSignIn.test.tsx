@@ -278,7 +278,7 @@ describe("where you are signed in", () => {
     server.page = { ...server.page, proved_until: null };
     press("Sign it out");
     expect(await screen.findByText("Type your code first.")).toBeVisible();
-    expect(screen.getByLabelText(CODE)).toHaveFocus();
+    await waitFor(() => expect(screen.getByLabelText(CODE)).toHaveFocus());
     type(CODE, RIGHT_CODE);
     press("Sign it out");
     expect(await screen.findByRole("status")).toBeVisible();

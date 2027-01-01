@@ -155,7 +155,7 @@ describe("Home's Changed on disk list grows (#850)", () => {
     await screen.findByText("and 25 more");
     press("and 25 more");
     await waitForRows(31);
-    expect(homeList()).toHaveFocus();
+    await waitFor(() => expect(homeList()).toHaveFocus());
 
     press("Show more");
     await waitForRows(40);

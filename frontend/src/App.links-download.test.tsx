@@ -279,25 +279,17 @@ describe("App links/download", () => {
       </MemoryRouter>,
     );
 
-    const activeLink = await screen.findByRole(
-      "link",
-      {
-        name: "idea - example 1",
-      },
-      { timeout: 3_000 },
-    );
+    const activeLink = await screen.findByRole("link", {
+      name: "idea - example 1",
+    });
     expect(activeLink).toHaveAttribute(
       "href",
       `/v/${VAULT_ID}/n/idea-example-1`,
     );
 
-    const archivedLink = await screen.findByRole(
-      "link",
-      {
-        name: "90-archive/idea - example 2",
-      },
-      { timeout: 3_000 },
-    );
+    const archivedLink = await screen.findByRole("link", {
+      name: "90-archive/idea - example 2",
+    });
     expect(archivedLink).toHaveClass("archived-link");
     expect(archivedLink).toHaveAttribute(
       "href",

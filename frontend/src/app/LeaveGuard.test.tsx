@@ -85,7 +85,7 @@ describe("LeaveGuard (#844)", () => {
     });
     expect(dialog).toHaveTextContent("Something is not saved yet.");
     const stay = screen.getByRole("button", { name: "Stay" });
-    expect(stay).toHaveFocus();
+    await waitFor(() => expect(stay).toHaveFocus());
 
     fireEvent.click(stay);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

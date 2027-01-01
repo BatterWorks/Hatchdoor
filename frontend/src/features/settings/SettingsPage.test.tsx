@@ -321,10 +321,8 @@ describe("SettingsPage", () => {
     // Wait on the text, then look the button up by role once (#679). A role
     // query over the whole freshly drawn page is the file's first and costs
     // over a second under load, and it holds up the Vault list request while
-    // it runs, so `findByRole` timed out after one or two attempts. This first
-    // draw is also the slowest of the file, up to 840 ms on a busy machine, so
-    // it alone gets a longer limit (#886).
-    await screen.findByText("Field notes", {}, { timeout: 5_000 });
+    // it runs, so `findByRole` gets only a few attempts.
+    await screen.findByText("Field notes");
     fireEvent.click(screen.getByRole("button", { name: /Field notes/ }));
 
     expect(
@@ -698,9 +696,11 @@ describe("SettingsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     const dialog = await findDialog("Before this is saved");
-    expect(
-      within(dialog).getByRole("button", { name: "Cancel" }),
-    ).toHaveFocus();
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("button", { name: "Cancel" }),
+      ).toHaveFocus(),
+    );
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     expect(
       screen.queryByRole("dialog", { name: "Before this is saved" }),
@@ -1545,7 +1545,7 @@ describe("a refused Save and leave shows why (#881)", () => {
     click("Save");
     await findDialog("Before this is saved");
     const cancel = screen.getByRole("button", { name: "Cancel" });
-    expect(cancel).toHaveFocus();
+    await waitFor(() => expect(cancel).toHaveFocus());
     void router.navigate("/");
     await question();
     const tab = (shiftKey = false) =>

@@ -278,7 +278,9 @@ describe("getting someone back in", () => {
     ).toBeVisible();
     expect(screen.queryByText(/is waiting to be used/)).toBeNull();
     // The button went with the link.
-    expect(screen.getByRole("heading", { name: "tomas" })).toHaveFocus();
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: "tomas" })).toHaveFocus(),
+    );
     expect(server.sent).toEqual([
       ["POST", "id-tomas/reset-link", { proof: RIGHT_CODE }],
       ["POST", "id-tomas/reset-link/cancel", {}],
@@ -305,7 +307,9 @@ describe("getting someone back in", () => {
     expect(
       screen.queryByRole("button", { name: /authenticator code/ }),
     ).toBeNull();
-    expect(screen.getByRole("heading", { name: "ines" })).toHaveFocus();
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: "ines" })).toHaveFocus(),
+    );
 
     press("Make a reset link");
     expect(screen.getByRole("dialog")).toHaveTextContent(

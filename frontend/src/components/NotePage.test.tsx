@@ -37,6 +37,8 @@ import {
 } from "../test/fixtures/vaults";
 import type { VaultSummary } from "../types";
 import { useVaultCollection } from "../vaults";
+import { resetNoteSaves } from "../hooks/useNoteAutosave";
+import { runEffects, withoutTimer } from "../test/timing";
 import { NotePage } from "./NotePage";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -130,6 +132,7 @@ function renderNoteAtRevision(
 
 afterEach(() => {
   cleanup();
+  resetNoteSaves();
   vi.restoreAllMocks();
   window.localStorage.clear();
   resetAppReloadHolds();
@@ -1251,7 +1254,7 @@ describe("NotePage crash-safe inline editing (#330)", () => {
     typeInOpenBlock("Bodyx\n");
     await new Promise((resolve) => setTimeout(resolve, 500));
     setRevision(2);
-    await waitFor(() => expect(sent).toHaveLength(1), { timeout: 3000 });
+    await waitFor(() => expect(sent).toHaveLength(1));
     expect(JSON.parse(String(sent[0].init.body)).content).toBe("Bodyx\n");
   });
 
@@ -1272,7 +1275,7 @@ describe("NotePage crash-safe inline editing (#330)", () => {
     renderNote("vault-1", { vaults: [] });
     await screen.findByRole("textbox", { name: "Note body" });
     typeInOpenBlock("Unrelated edit after reload\n");
-    await waitFor(() => expect(second).toHaveLength(1), { timeout: 3000 });
+    await waitFor(() => expect(second).toHaveLength(1));
     expect(listHeldDrafts().map((draft) => draft.content)).toContain(
       "Refused edit\n",
     );
@@ -1285,9 +1288,12 @@ describe("NotePage crash-safe inline editing (#330)", () => {
     mockVault("Body\n", "hash", "vault-1", { refuseWrites: true });
     renderNote("vault-1", { vaults: [] });
     await screen.findByRole("textbox", { name: "Note body" });
+    const sendsAgain = withoutTimer(5_000);
     typeInOpenBlock("Kept edit\n");
     fireEvent.blur(screen.getByRole("textbox", { name: "Note body" }));
     await screen.findByText(/Your text is kept in this browser/);
+    runEffects();
+    expect(sendsAgain).toHaveBeenCalled();
     vi.restoreAllMocks();
     const sent = mockVault("Body\n");
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
@@ -1337,21 +1343,15 @@ describe("NotePage crash-safe inline editing (#330)", () => {
     typeInOpenBlock("First edit\n");
     fireEvent.blur(screen.getByRole("textbox", { name: "Note body" }));
     typeInOpenBlock("Second edit\n");
-    await waitFor(
-      () =>
-        expect(loadNoteDraft("vault-1", "Home.md")?.content).toBe(
-          "Second edit\n",
-        ),
-      { timeout: 1500 },
+    await waitFor(() =>
+      expect(loadNoteDraft("vault-1", "Home.md")?.content).toBe(
+        "Second edit\n",
+      ),
     );
     typeInOpenBlock("Third edit\n");
     await act(async () => finish());
-    await waitFor(
-      () =>
-        expect(loadNoteDraft("vault-1", "Home.md")?.content).toBe(
-          "Third edit\n",
-        ),
-      { timeout: 1500 },
+    await waitFor(() =>
+      expect(loadNoteDraft("vault-1", "Home.md")?.content).toBe("Third edit\n"),
     );
     expect(listHeldDrafts()).toEqual([]);
   });

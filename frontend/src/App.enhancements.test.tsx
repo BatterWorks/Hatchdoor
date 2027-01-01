@@ -15,11 +15,6 @@ import { discoveryResponse, healthyVault } from "./test/fixtures/vaults";
 const VAULT = healthyVault("Vault");
 const VAULT_ID = VAULT.vault_id;
 
-// The limit for a wait on a freshly drawn app or note. The app sends several
-// rounds of requests before it draws a note, and on a busy machine they take
-// longer than the default second (#882). A wait still ends as soon as it can.
-const FIRST_DRAW_WAIT = { timeout: 5_000 };
-
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status });
 }
@@ -83,7 +78,7 @@ describe("App enhancements", () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByText("Projects", {}, FIRST_DRAW_WAIT));
+    fireEvent.click(await screen.findByText("Projects"));
 
     await waitFor(() => {
       const stored = window.localStorage.getItem("hatchdoor.expandedFolders");
@@ -179,11 +174,7 @@ describe("App enhancements", () => {
       </MemoryRouter>,
     );
 
-    const linksPanel = await screen.findByLabelText(
-      "Note links",
-      {},
-      FIRST_DRAW_WAIT,
-    );
+    const linksPanel = await screen.findByLabelText("Note links");
     expect(linksPanel).not.toHaveAttribute("open");
     fireEvent.click(screen.getByText("Links"));
     expect(await screen.findByText("Outgoing")).toBeInTheDocument();
@@ -270,11 +261,7 @@ describe("App enhancements", () => {
     // Wait on the note's text, then look the heading up by role once (#882). A
     // role query over the freshly drawn app is slow under load and holds up the
     // requests it waits for.
-    await screen.findByText(
-      "The restored note's own text.",
-      {},
-      FIRST_DRAW_WAIT,
-    );
+    await screen.findByText("The restored note's own text.");
     expect(
       screen.getByRole("heading", { level: 2, name: "Home" }),
     ).toBeInTheDocument();
@@ -320,10 +307,8 @@ describe("App enhancements", () => {
       </MemoryRouter>,
     );
 
-    await waitFor(
-      () =>
-        expect(window.localStorage.getItem("hatchdoor.lastNote")).toBeNull(),
-      FIRST_DRAW_WAIT,
+    await waitFor(() =>
+      expect(window.localStorage.getItem("hatchdoor.lastNote")).toBeNull(),
     );
   });
 
@@ -419,19 +404,13 @@ describe("App enhancements", () => {
     // Search button a moment later, so look inside the bar (#882).
     const topbar = within(screen.getByRole("banner"));
     fireEvent.click(topbar.getByRole("button", { name: "Search" }));
-    const input = await screen.findByPlaceholderText(
-      "Search notes…",
-      {},
-      FIRST_DRAW_WAIT,
-    );
+    const input = await screen.findByPlaceholderText("Search notes…");
     fireEvent.change(input, { target: { value: "token" } });
 
-    await screen.findByText(/found here/, {}, FIRST_DRAW_WAIT);
+    await screen.findByText(/found here/);
     fireEvent.click(screen.getByRole("button", { name: /Home/ }));
 
-    expect(
-      await screen.findByText(/Match 1 of 2/, {}, FIRST_DRAW_WAIT),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/Match 1 of 2/)).toBeInTheDocument();
     expect(document.querySelectorAll("mark.search-hit")).toHaveLength(2);
   });
 
@@ -512,16 +491,14 @@ describe("App enhancements", () => {
       </MemoryRouter>,
     );
 
-    expect(
-      await screen.findByText(/Match 1 of 1/, {}, FIRST_DRAW_WAIT),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/Match 1 of 1/)).toBeInTheDocument();
     const noteBody = document.querySelector(".note-body");
     expect(noteBody).not.toBeNull();
     await waitFor(() => {
       expect(
         within(noteBody as HTMLElement).getByRole("link", { name: "Plan" }),
       ).toHaveAttribute("href", `/v/${VAULT_ID}/n/plan`);
-    }, FIRST_DRAW_WAIT);
+    });
     expect(document.querySelectorAll("mark.search-hit")).toHaveLength(1);
     expect(consoleError).not.toHaveBeenCalled();
   });

@@ -136,7 +136,9 @@ it("tells what happened, once, before What's new", async () => {
   expect(screen.queryByText("What is new")).toBeNull();
   // It can open while somebody types: no button has the focus, and Escape
   // answers nothing.
-  expect(within(dialog).getByRole("heading")).toHaveFocus();
+  await waitFor(() =>
+    expect(within(dialog).getByRole("heading")).toHaveFocus(),
+  );
   fireEvent.keyDown(document, { key: "Escape" });
   expect(screen.getByRole("dialog")).toBeVisible();
   // Back from the heading stays inside too.

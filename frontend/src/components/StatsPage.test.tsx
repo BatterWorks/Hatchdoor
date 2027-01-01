@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { StatsPage } from "./StatsPage";
 import { VAULT_SCOPE_KEY } from "../app/constants";
 import { refreshVaultCollection } from "../vaults";
+import { runEffects } from "../test/timing";
 import {
   discoveryResponse,
   EIGHT_VAULTS,
@@ -719,6 +720,7 @@ describe("Notes created says when its dates are estimates (#300)", () => {
       );
       expect(screen.getByRole("status").textContent).toBe("Reading history…");
 
+      runEffects();
       await vi.advanceTimersByTimeAsync(3000);
 
       await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
@@ -740,9 +742,11 @@ describe("Notes created says when its dates are estimates (#300)", () => {
       );
 
       // Each retry waits for its fetch to settle before the next is timed, so
-      // tick well past the limit; an uncapped poll would keep going.
+      // tick well past the limit; an uncapped poll would keep going. `act`
+      // runs the effect that times the next one before the clock moves again.
+      runEffects();
       for (let tick = 0; tick < 80; tick += 1) {
-        await vi.advanceTimersByTimeAsync(3000);
+        await act(() => vi.advanceTimersByTimeAsync(3000));
       }
 
       const detailReads = fetchMock.mock.calls.filter((call) =>

@@ -17,6 +17,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { NOTE_PROPERTIES_COLLAPSED_KEY } from "../app/constants";
 import { loadNoteDraft } from "../lib/writeDrafts";
+import { resetNoteSaves } from "../hooks/useNoteAutosave";
+import { withoutTimer } from "../test/timing";
 import { NotePage } from "./NotePage";
 
 const json = (body: unknown, status = 200) =>
@@ -137,6 +139,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetNoteSaves();
   vi.restoreAllMocks();
   window.localStorage.clear();
 });
@@ -279,6 +282,7 @@ describe("closing or hiding the page with the caret in a property (#974)", () =>
     async (how) => {
       const server = serve();
       const router = open(["/", NOTE]);
+      const pauseEnds = withoutTimer(2_000);
       await typeStatus("done");
       const visibility = vi
         .spyOn(document, "visibilityState", "get")
@@ -288,6 +292,7 @@ describe("closing or hiding the page with the caret in a property (#974)", () =>
       await waitFor(() =>
         expect(server.files["vault-b/README"].content).toBe(DONE),
       );
+      expect(pauseEnds).toHaveBeenCalled();
 
       // Back to what the note said at first: still an edit of what was saved.
       const field = screen.getByRole("textbox", { name: "Editing status" });

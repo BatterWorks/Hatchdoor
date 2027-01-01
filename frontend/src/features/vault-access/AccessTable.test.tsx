@@ -161,9 +161,11 @@ describe("the table", () => {
     again.focus();
     fireEvent.click(again);
     expect(await screen.findByRole("table")).toBeVisible();
-    expect(
-      screen.getByRole("heading", { name: "Who can open what" }),
-    ).toHaveFocus();
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "Who can open what" }),
+      ).toHaveFocus(),
+    );
   });
 
   it("leads to a page and back", async () => {

@@ -42,7 +42,7 @@ import { LINK_CHECK_FAILED } from "../hooks/useCreateFromLink";
 import { useIsMobile } from "../hooks/useIsMobile";
 import type { NoteMovedHere } from "../hooks/useNoteActions";
 import {
-  createNoteSaves,
+  noteSaves,
   useNoteAutosave,
   type SaveOutcome,
 } from "../hooks/useNoteAutosave";
@@ -325,13 +325,9 @@ function unwrapLinks(wire: VaultQualifiedLinks): NoteLinks {
 
 const NOTE_REMARK_PLUGINS = [...NOTE_SYNTAX_PLUGINS, remarkHideQueryMarkers];
 
-// Kept outside the page, which is unmounted by any route that is not a note:
-// a return from Settings or search takes over a save the last mount left out
-// instead of racing it into a false conflict (#807).
-const noteSaves = createNoteSaves();
-// How many times each address was opened afresh (#627), for the same reason:
-// a fresh mount must not take over a save of the file the address named
-// before "Open what is here now".
+// How many times each address was opened afresh (#627). Kept outside the page,
+// as `noteSaves` is: a fresh mount must not take over a save of the file the
+// address named before "Open what is here now".
 const freshOpensByAddress = new Map<string, number>();
 
 export type NotePlace = EditorPlace & {

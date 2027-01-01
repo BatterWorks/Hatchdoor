@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -144,7 +145,7 @@ describe("the service worker's trip", () => {
 
     takeSignInMarker();
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(ended).toEqual([{ type: "hatchdoor-sign-in-end", id: "a1" }]),
     );
   });
@@ -157,7 +158,7 @@ describe("the service worker's trip", () => {
 
     takeSignInMarker();
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(ended).toEqual([{ type: "hatchdoor-sign-in-end", id: noted }]),
     );
   });
@@ -171,7 +172,7 @@ describe("the service worker's trip", () => {
     takeSignInMarker();
 
     expect(signInAlreadyTried()).toBe(false);
-    await vi.waitFor(() => expect(ended).toHaveLength(1));
+    await waitFor(() => expect(ended).toHaveLength(1));
   });
 
   it("is left alone by an ordinary load", async () => {

@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { NOTE_PROPERTIES_COLLAPSED_KEY } from "../app/constants";
 import { loadNoteDraft } from "../lib/writeDrafts";
+import { resetNoteSaves } from "../hooks/useNoteAutosave";
 import { NotePage } from "./NotePage";
 
 const json = (body: unknown, status = 200) =>
@@ -136,6 +137,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetNoteSaves();
   vi.restoreAllMocks();
   window.localStorage.clear();
 });
