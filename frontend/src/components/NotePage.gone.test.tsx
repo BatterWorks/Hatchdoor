@@ -56,6 +56,20 @@ function serve() {
     /** The reader may read the Vault and no longer change it. */
     readOnly: false,
     refused: 0,
+    /** How often the page asked whether it may write. */
+    askedToWrite: 0,
+    /** The server says that the reader may write, and refuses every save. */
+    contradictsItself: false,
+    /** Awaited before the page is told whether it may write. */
+    beforeWord: undefined as Promise<void> | undefined,
+    /** What the page is told, when not what is true by then. */
+    oldWord: undefined as boolean | undefined,
+    /** Asking whether the page may write gets no answer. */
+    noWord: false,
+    /** Saves alone are answered as if the note were gone. */
+    goneForSaves: false,
+    /** This many reads of the note fail, from now on. */
+    failingReads: 0,
     lookupFails: false,
     /** Hears where the page asks the note went, and gets no answer. */
     unansweredLookup: undefined as (() => void) | undefined,
@@ -84,8 +98,22 @@ function serve() {
         headers: { "X-Hatchdoor-Auth": "required" },
       });
     }
+    if (url.endsWith("/write-capabilities")) {
+      server.askedToWrite += 1;
+      await server.beforeWord;
+      if (server.noWord) {
+        throw new TypeError("Failed to fetch");
+      }
+      if (server.oldWord !== undefined) {
+        return json({ enabled: server.oldWord });
+      }
+      if (!server.vaultGone) {
+        return json({ enabled: !server.readOnly || server.contradictsItself });
+      }
+    }
     if (server.vaultGone) {
       if (init?.method === "PUT") {
+        server.refused += 1;
         await server.beforeWrite;
       }
       return json(
@@ -95,6 +123,7 @@ function serve() {
     }
     if (server.readOnly && init?.method === "PUT") {
       server.refused += 1;
+      await server.beforeWrite;
       return json(
         { code: "vault_access_too_low", message: "No", retryable: false },
         403,
@@ -145,7 +174,11 @@ function serve() {
         409,
       );
     }
-    if (!asked || asked !== server.slug) {
+    if (
+      !asked ||
+      asked !== server.slug ||
+      (server.goneForSaves && init?.method === "PUT")
+    ) {
       return json(
         {
           code: "note_not_found",
@@ -154,6 +187,10 @@ function serve() {
         },
         404,
       );
+    }
+    if (init?.method !== "PUT" && server.failingReads > 0) {
+      server.failingReads -= 1;
+      return json({ code: "vault_read_unavailable", message: "Busy" }, 503);
     }
     if (
       init?.method === "PUT" &&
@@ -631,6 +668,461 @@ describe("a note whose Vault goes while it is open (#1039)", () => {
     list([VAULT]);
     bump(3);
     expect(await screen.findByText("Saved by itself.")).toBeVisible();
+  });
+
+  const ONLY_READ = /You can only read this Vault now\./;
+
+  /** Holds back the answer to the next save. */
+  function holdSave(server: ReturnType<typeof serve>) {
+    let answer = () => {};
+    server.beforeWrite = new Promise((resolve) => (answer = resolve));
+    return async () => {
+      server.beforeWrite = undefined;
+      await act(async () => answer());
+      await settle();
+    };
+  }
+
+  describe("and saving stops or starts again (#1071)", () => {
+    async function openStatus(server: ReturnType<typeof serve>) {
+      server.content = "---\nstatus: draft\n---\nAs it was.\n";
+      const page = open();
+      page.list([VAULT]);
+      await editor();
+      fireEvent.click(screen.getByRole("button", { name: /Properties/ }));
+      fireEvent.click(await screen.findByText("draft"));
+      const field = await screen.findByDisplayValue("draft");
+      server.readOnly = true;
+      page.allowWriting(false);
+      page.list([READ_ONLY]);
+      await settle();
+      expect(await editor()).toBeVisible();
+      return field;
+    }
+    const noEditor = () =>
+      expect(screen.queryByRole("textbox", { name: "Note body" })).toBeNull();
+
+    it("shows the reading view once an unchanged field closes", async () => {
+      const server = serve();
+      const field = await openStatus(server);
+      fireEvent.blur(field);
+      noEditor();
+      expect(screen.getByText("As it was.")).toBeVisible();
+      await settle();
+      expect(server.refused).toBe(0);
+      expect(screen.queryByText(ONLY_READ)).toBeNull();
+    });
+
+    it("keeps what was typed in the field when it closes", async () => {
+      const server = serve();
+      const field = await openStatus(server);
+      fireEvent.change(field, { target: { value: "half a thought" } });
+      fireEvent.keyDown(field, { key: "Enter" });
+      expect(await screen.findByText(ONLY_READ)).toBeVisible();
+      await waitFor(() =>
+        expect(loadNoteDraft("v", PATH)?.content).toContain("half a thought"),
+      );
+      expect(await editor()).toBeVisible();
+    });
+
+    it("shows the reading view once an unchanged Source closes", async () => {
+      const server = serve();
+      const { allowWriting, list } = open();
+      list([VAULT]);
+      await editor();
+      fireEvent.click(screen.getByRole("button", { name: "Source" }));
+      await screen.findByLabelText("Markdown content");
+      server.readOnly = true;
+      allowWriting(false);
+      list([READ_ONLY]);
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await settle();
+      noEditor();
+    });
+
+    it("saves text whose refusal comes after writing is back", async () => {
+      const server = serve();
+      const { allowWriting, bump } = open();
+      await editor();
+      server.readOnly = true;
+      const answer = holdSave(server);
+      await type("Typed after.\n");
+      allowWriting(false);
+      server.readOnly = false;
+      allowWriting(true);
+      bump(2);
+      await settle();
+      await answer();
+      await waitFor(() => expect(server.content).toBe("Typed after.\n"));
+      await waitFor(() => expect(screen.queryByText(ONLY_READ)).toBeNull());
+      expect(server.refused).toBe(1);
+      expect(server.writes).toBe(1);
+      expect(loadNoteDraft("v", PATH)).toBeNull();
+    });
+
+    it.each(["readOnly", "vaultGone"] as const)(
+      "asks once, and sends nothing, while the reason stands (%s)",
+      async (reason) => {
+        const server = serve();
+        open();
+        await editor();
+        server[reason] = true;
+        const sendsAgain = withoutTimer(5_000);
+        await type("Typed after.\n");
+        await screen.findByText(/^Edits aren't saving\./);
+        await settle();
+        runEffects();
+        // Once the page knows why, the clock does not repeat the save either:
+        // a timer set before that is cleared by then.
+        sendsAgain.mockClear();
+        act(() => void window.dispatchEvent(new Event("online")));
+        await settle();
+        expect(sendsAgain).not.toHaveBeenCalled();
+        expect(server.askedToWrite).toBe(1);
+        expect(server.refused).toBe(1);
+      },
+    );
+
+    it.each(["readOnly", "vaultGone"] as const)(
+      "sends it again when nobody can say whether the reason stands (%s)",
+      async (reason) => {
+        const server = serve();
+        open();
+        await editor();
+        server[reason] = true;
+        server.noWord = true;
+        const answer = holdSave(server);
+        await type("Typed after.\n");
+        server[reason] = false;
+        await answer();
+        await waitFor(() => expect(server.content).toBe("Typed after.\n"));
+      },
+    );
+
+    it.each(["readOnly", "vaultGone"] as const)(
+      "sends nothing once the page is left (%s)",
+      async (reason) => {
+        for (const to of ["/", "/v/v/n/other"]) {
+          const server = serve();
+          const { router } = open();
+          await editor();
+          server[reason] = true;
+          let tell = () => {};
+          server.beforeWord = new Promise((resolve) => (tell = resolve));
+          await type("Typed after.\n");
+          await waitFor(() => expect(server.askedToWrite).toBe(1));
+          await screen.findByText(/^Edits aren't saving\./);
+          server[reason] = false;
+          await act(() => router.navigate(to));
+          await act(async () => tell());
+          await settle();
+          expect(server.writes).toBe(0);
+          expect(listHeldDrafts()).toMatchObject([
+            { content: "Typed after.\n" },
+          ]);
+          cleanup();
+          window.localStorage.clear();
+        }
+      },
+    );
+
+    it.each([
+      ["vaultGone", "readOnly", ONLY_READ, NOT_SAVING],
+      ["readOnly", "vaultGone", NOT_SAVING, ONLY_READ],
+    ] as const)(
+      "says what stands by now when %s has become %s",
+      async (before, now, said, unsaid) => {
+        const server = serve();
+        open();
+        await editor();
+        server[before] = true;
+        const answer = holdSave(server);
+        await type("Typed after.\n");
+        server[before] = false;
+        server[now] = true;
+        await answer();
+        expect(await screen.findByText(said)).toBeVisible();
+        expect(screen.queryByText(unsaid)).toBeNull();
+        expect(server.refused).toBe(1);
+      },
+    );
+
+    it("sends it after Source closes, when nobody could say meanwhile", async () => {
+      const server = serve();
+      open();
+      await editor();
+      server.readOnly = true;
+      server.noWord = true;
+      let tell = () => {};
+      server.beforeWord = new Promise((resolve) => (tell = resolve));
+      await type("Typed after.\n");
+      await screen.findByText(ONLY_READ);
+      fireEvent.click(screen.getByRole("button", { name: "Source" }));
+      await screen.findByLabelText("Markdown content");
+      server.readOnly = false;
+      await act(async () => tell());
+      await settle();
+      expect(server.writes).toBe(0);
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(server.content).toBe("Typed after.\n"));
+    });
+
+    it("keeps what a later Save in Source was told", async () => {
+      const server = serve();
+      open();
+      await typeInSource("Typed in Source.\n");
+      server.readOnly = true;
+      let tell = () => {};
+      server.beforeWord = new Promise((resolve) => (tell = resolve));
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await screen.findByText(/^Nothing was saved/);
+      server.readOnly = false;
+      server.away = true;
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await screen.findByText(/Could not reach the Hatchdoor server/);
+      server.away = false;
+      await act(async () => tell());
+      await settle();
+      expect(
+        screen.getByText(/Could not reach the Hatchdoor server/),
+      ).toBeVisible();
+    });
+
+    it("heeds no answer older than the news it has since had", async () => {
+      const server = serve();
+      const { bump } = open();
+      await typeInSource("Typed in Source.\n");
+      server.vaultGone = true;
+      server.oldWord = false;
+      let tell = () => {};
+      server.beforeWord = new Promise((resolve) => (tell = resolve));
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await screen.findByText(/^Nothing was saved/);
+      await waitFor(() => expect(server.askedToWrite).toBe(1));
+      server.vaultGone = false;
+      bump(2);
+      await waitFor(() =>
+        expect(screen.queryByText(/^Nothing was saved/)).toBeNull(),
+      );
+      await act(async () => tell());
+      await settle();
+      expect(screen.queryByText(/You can only read this Vault now/)).toBeNull();
+    });
+
+    it.each(["vaultGone", "readOnly"] as const)(
+      "asks again when news came meanwhile that settled nothing (%s)",
+      async (reason) => {
+        const server = serve();
+        const { allowWriting, bump } = open();
+        await editor();
+        server[reason] = true;
+        const answer = holdSave(server);
+        await type("Typed after.\n");
+        allowWriting(false);
+        server[reason] = false;
+        let tell = () => {};
+        server.beforeWord = new Promise((resolve) => (tell = resolve));
+        await answer();
+        await waitFor(() => expect(server.askedToWrite).toBe(1));
+        if (reason === "vaultGone") {
+          allowWriting(true);
+        } else {
+          // The app's own question failed, so it still says no.
+          bump(2);
+        }
+        await act(async () => tell());
+        await waitFor(() => expect(server.content).toBe("Typed after.\n"));
+        expect(server.askedToWrite).toBe(2);
+      },
+    );
+
+    it("still says that the note is gone, when its Vault alone came back", async () => {
+      const server = serve();
+      const { bump, router } = open();
+      await typeInSource("Typed in Source.\n");
+      server.vaultGone = true;
+      let tell = () => {};
+      server.beforeWord = new Promise((resolve) => (tell = resolve));
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await screen.findByText(/^Nothing was saved/);
+      await waitFor(() => expect(server.askedToWrite).toBe(1));
+      server.vaultGone = false;
+      server.slug = null;
+      bump(2);
+      await screen.findByText(/This note is no longer in the Vault\./);
+      await act(async () => tell());
+      await settle();
+      expect(
+        screen.getByText(/This note is no longer in the Vault\./),
+      ).toBeVisible();
+      await act(() => router.navigate("/"));
+      expect(listHeldDrafts()).toMatchObject([
+        { content: "Typed in Source.\n" },
+      ]);
+    });
+
+    it.each(["slug", "vaultGone"] as const)(
+      "takes the word of a Reload back once there is a version to load (%s)",
+      async (reason) => {
+        const server = serve();
+        const { bump } = open();
+        await typeInSource("Typed in Source.\n");
+        server.hash = "h9";
+        bump(2);
+        const reload = await screen.findByRole("button", { name: /Reload/ });
+        if (reason === "slug") {
+          server.slug = null;
+        } else {
+          server.vaultGone = true;
+        }
+        fireEvent.click(reload);
+        await screen.findByText(/there is no latest version to load/i);
+        server.slug = "plan";
+        server.vaultGone = false;
+        bump(3);
+        await waitFor(() =>
+          expect(
+            screen.queryByText(/there is no latest version to load/i),
+          ).toBeNull(),
+        );
+      },
+    );
+
+    it("takes the word about the note back while nobody can say who may write", async () => {
+      const server = serve();
+      open();
+      await typeInSource("Typed in Source.\n");
+      server.readOnly = true;
+      server.noWord = true;
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await screen.findByText(/^Nothing was saved/);
+      server.readOnly = false;
+      server.goneForSaves = true;
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(server.writes).toBe(1));
+      await settle();
+      await waitFor(() =>
+        expect(screen.queryByText(/no note at this address/)).toBeNull(),
+      );
+      expect(screen.queryByText(/^Nothing was saved/)).toBeNull();
+    });
+
+    it("says that the note changed, when it is back with other text", async () => {
+      const server = serve();
+      server.lookupFails = true;
+      open();
+      await typeInSource("Typed in Source.\n");
+      server.taken = true;
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await screen.findAllByText(/address now opens a different note/);
+      server.taken = false;
+      server.content = "Theirs.\n";
+      server.hash = "theirs";
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await settle();
+      await settle();
+      expect(
+        await screen.findByText(/^This note changed on disk since you started/),
+      ).toBeVisible();
+    });
+
+    it("finds the note back in Source after a look that failed", async () => {
+      const server = serve();
+      open();
+      await typeInSource("Typed in Source.\n");
+      server.goneForSaves = true;
+      server.failingReads = 1;
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(server.failingReads).toBe(0));
+      await waitFor(() =>
+        expect(screen.queryAllByText(/no note at this address/)).toEqual([]),
+      );
+    });
+
+    it("sends it once more, not for ever, when that is refused too", async () => {
+      const server = serve();
+      open();
+      await editor();
+      server.readOnly = true;
+      server.contradictsItself = true;
+      await type("Typed after.\n");
+      await settle();
+      await settle();
+      expect(server.refused).toBe(2);
+      expect(screen.getByText(ONLY_READ)).toBeVisible();
+      await waitFor(() =>
+        expect(loadNoteDraft("v", PATH)?.content).toBe("Typed after.\n"),
+      );
+      expect(server.refused).toBe(2);
+    });
+
+    it("takes the word back in Source, and leaves saving to Save", async () => {
+      const server = serve();
+      open();
+      await typeInSource("Typed in Source.\n");
+      server.readOnly = true;
+      const answer = holdSave(server);
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await settle();
+      server.readOnly = false;
+      await answer();
+      await waitFor(() => expect(screen.queryByText(ONLY_READ)).toBeNull());
+      expect(screen.queryByText(/Nothing was saved/)).toBeNull();
+      expect(server.writes).toBe(0);
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(server.content).toBe("Typed in Source.\n"));
+    });
+
+    it("saves text refused for a Vault that is back by then", async () => {
+      const server = serve();
+      open();
+      await editor();
+      server.vaultGone = true;
+      const answer = holdSave(server);
+      await type("Typed after.\n");
+      server.vaultGone = false;
+      await answer();
+      await waitFor(() => expect(server.content).toBe("Typed after.\n"));
+      await waitFor(() => expect(screen.queryByText(NOT_SAVING)).toBeNull());
+      expect(server.writes).toBe(1);
+    });
+
+    it("takes that word back in Source, too", async () => {
+      const server = serve();
+      open();
+      await typeInSource("Typed in Source.\n");
+      server.vaultGone = true;
+      const answer = holdSave(server);
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await settle();
+      server.vaultGone = false;
+      await answer();
+      await waitFor(() =>
+        expect(screen.queryByText(/is no longer shared with you/)).toBeNull(),
+      );
+      expect(screen.queryByText(/Nothing was saved/)).toBeNull();
+      expect(server.content).toBe("As it was.\n");
+    });
+
+    it.each([
+      ["goneForSaves", /no note at this address/],
+      ["taken", /address now opens a different note/],
+    ] as const)(
+      "takes the word of a save back in Source once the note is there (%s)",
+      async (reason, said) => {
+        const server = serve();
+        open();
+        await typeInSource("Typed in Source.\n");
+        server[reason] = true;
+        fireEvent.click(screen.getByRole("button", { name: "Save" }));
+        await waitFor(() => expect(server.writes).toBe(1));
+        await settle();
+        await waitFor(() => expect(screen.queryAllByText(said)).toEqual([]));
+        server[reason] = false;
+        fireEvent.click(screen.getByRole("button", { name: "Save" }));
+        await waitFor(() => expect(server.content).toBe("Typed in Source.\n"));
+      },
+    );
   });
 
   it("says so in Source, and of a Save there", async () => {
