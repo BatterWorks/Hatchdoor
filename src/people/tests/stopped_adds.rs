@@ -348,34 +348,48 @@ async fn an_agent_was_adding(source: Value, key_is_there: bool, has_a_note: bool
     }
 }
 
-/// The Vault is somewhere else by now, and stays there without an owner.
+/// The Vault is at another address by now, and stays there without an owner.
 #[tokio::test]
-async fn a_folder_nobody_uses_goes_also_when_the_vault_stays_for_the_admins() {
-    let data = with_a_people_folder();
-    let (instance, mut admin) = begun(&data, &stopped_clock()).await;
-    let sent = adding(&data, "Garden", json!({ "type": "new_folder" }));
-    let asks = is_done(&mut admin, "POST", "/api/v1/vaults", sent);
-    let killed = Killed::once_saved(&data, &instance, asks).await;
-    instance.stop().await;
-    killed.left_in(&data);
-    let list = state_file(&data, "vaults.json");
-    let mut listed: Value =
-        serde_json::from_slice(&std::fs::read(&list).expect("list")).expect("json");
-    let elsewhere = data.path().join("elsewhere");
-    std::fs::create_dir(&elsewhere).expect("folder");
-    let vaults = listed["vaults"].as_object_mut().expect("Vaults");
-    let garden = vaults.values_mut().next().expect("one");
-    let made = garden["source"]["path"].as_str().expect("path").to_string();
-    garden["source"]["path"] = json!(elsewhere);
-    std::fs::write(&list, listed.to_string()).expect("list");
-    its_key_has_ended(&data);
+async fn a_folder_goes_also_when_its_vault_stays_for_the_admins_unless_that_is_inside() {
+    let mut in_a_subfolder = from_git(NOTES);
+    in_a_subfolder["vault_subdirectory"] = json!("Notes");
+    for (source, is_inside) in [
+        (json!({ "type": "new_folder" }), false),
+        (in_a_subfolder, true),
+    ] {
+        let data = with_a_people_folder();
+        let (instance, mut admin) = begun(&data, &stopped_clock()).await;
+        let sent = adding(&data, "Garden", source);
+        let asks = is_done(&mut admin, "POST", "/api/v1/vaults", sent);
+        let killed = Killed::once_saved(&data, &instance, asks).await;
+        instance.stop().await;
+        killed.left_in(&data);
 
-    assert!(std::path::Path::new(&made).is_dir());
-    let instance = start(&data, &stopped_clock()).await;
-    assert!(is_settled(&data));
-    assert!(!std::path::Path::new(&made).exists());
-    assert_eq!(read_list(&data).len(), 1);
-    instance.stop().await;
+        let made = data.path().join(format!("people/{FIRST_ADMIN}/Garden"));
+        assert!(made.is_dir());
+        let now = if is_inside {
+            made.join("Notes")
+        } else {
+            data.path().join("elsewhere")
+        };
+        std::fs::create_dir_all(&now).expect("folder");
+        let list = state_file(&data, "vaults.json");
+        let listed = std::fs::read(&list).expect("list");
+        let mut listed: Value = serde_json::from_slice(&listed).expect("json");
+        let vaults = listed["vaults"].as_object_mut().expect("Vaults");
+        let garden = vaults.values_mut().next().expect("one");
+        garden["source"] = json!({ "type": "local", "path": now });
+        std::fs::write(&list, listed.to_string()).expect("list");
+        its_key_has_ended(&data);
+
+        let instance = start(&data, &stopped_clock()).await;
+        assert!(is_settled(&data));
+        assert_eq!(made.exists(), is_inside);
+        assert!(now.is_dir());
+        let garden = the_one_vault(&mut with_cookies_of(&admin, &instance)).await;
+        assert!(garden["access"]["owner"].is_null(), "{garden}");
+        instance.stop().await;
+    }
 }
 
 /// As an agent leaves the note of an add, when its key is not there any more.

@@ -62,6 +62,13 @@ impl MadeFolder {
             canonical_or_normalized(&on.checked) == canonical_or_normalized(&self.path)
         })
     }
+
+    /// The Vault is in it, as a whole or in a subfolder.
+    fn holds_notes_of(&self, vault: &VaultDefinition) -> bool {
+        LocalFolders::as_written(vault.source()).is_some_and(|on| {
+            canonical_or_normalized(&on.checked).starts_with(canonical_or_normalized(&self.path))
+        })
+    }
 }
 
 impl VaultCollectionManagement {
@@ -236,7 +243,7 @@ fn settle(
     }
     let known = known_vaults(registry)?;
     for made in made.iter().filter(|made| made.path.exists()) {
-        if !known.iter().any(|vault| made.is_of(vault)) {
+        if !known.iter().any(|vault| made.holds_notes_of(vault)) {
             made.take_back();
         }
     }
