@@ -27,7 +27,7 @@ export type AgentKey = {
   /** Without a picked one that its person does not reach now. */
   vaults: KeyVaults;
   made_at: string;
-  /** Who made it, when that was not its person. */
+  /** Who made it, when that was neither its person nor an agent of theirs. */
   made_by: string | null;
   ends_at: string | null;
   ended: boolean;
@@ -71,7 +71,8 @@ const NO_ANSWER: Refusal = {
     "No answer came back. The key can have been made all the same: if it is in the list, cancel it there and make a new one.",
 };
 
-/** "made on 4 November by nora", without a name when its person made it. */
+/** "made on 4 November by nora", without a name when its person or an agent of theirs
+ * made it. */
 export const madeOn = (key: AgentKey) =>
   `made on ${onDay(key.made_at)}${key.made_by ? ` by ${key.made_by}` : ""}`;
 

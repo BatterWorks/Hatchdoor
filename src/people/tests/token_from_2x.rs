@@ -332,19 +332,6 @@ async fn the_key_only_ever_gets_less() {
         assert_eq!(change(less.clone()).await, DONE, "{less}");
         assert_eq!(change(more.clone()).await, cannot, "{more}");
     }
-    let mut admin_agent = asked("Admin", "admin");
-    admin_agent["ends_at"] = json!("2027-01-20T08:00:00Z");
-    let (_, secret) =
-        super::agent_keys::make_at(&mut admin, &instance, FIRST_KEY, KEYS, admin_agent).await;
-    let people = body(admin.ask("GET", "/api/v1/people", None).await).await;
-    let by_an_agent = mcp_tool_call(
-        &instance.app,
-        &secret,
-        "change_agent_key",
-        json!({ "person_id": people["people"][0]["id"], "key_id": id, "level": "manage" }),
-    )
-    .await;
-    assert_eq!(by_an_agent["result"]["isError"], true, "{by_an_agent}");
     let now = listed_key(&mut admin).await;
     assert_eq!(now["level"], "read");
     assert_eq!(now["vaults"], only(&[&family]));
@@ -359,6 +346,57 @@ async fn the_key_only_ever_gets_less() {
     assert!(said.contains("Missing or unknown agent key"), "{said}");
     instance.stop().await;
     let instance = start_with(&data, WITH_THE_TOKEN, &clock).await;
+    assert_eq!(refused_words(&instance.app).await.0, 401);
+    assert!(!keys_on_file(&data).to_string().contains(NAME));
+    instance.stop().await;
+}
+
+#[tokio::test]
+async fn an_admin_key_of_its_person_only_ever_takes_away_from_it_too() {
+    let (data, instance, mut admin) = updated(&stopped_clock()).await;
+    let family = vault(&data, "Family");
+    let recipes = vault(&data, "Recipes");
+    let id = listed_key(&mut admin).await["id"].clone();
+    let mut asking = asked("House keeper", "admin");
+    asking["ends_at"] = json!("2027-03-20T08:00:00Z");
+    let made = super::agent_keys::make_at(&mut admin, &instance, FIRST_KEY, KEYS, asking);
+    let (_, secret) = made.await;
+    let me = super::managing::own_id(&mut admin).await;
+    let asks = async |tool: &str, more: Value| {
+        let mut arguments = json!({ "person_id": me, "key_id": id });
+        for (name, value) in more.as_object().expect("an object") {
+            arguments[name] = value.clone();
+        }
+        came(&mcp_tool_call(&instance.app, &secret, tool, arguments).await)
+    };
+    for (less, more) in [
+        (
+            json!({ "level": "read_write" }),
+            json!({ "level": "manage" }),
+        ),
+        (
+            json!({ "vaults": only(&[&family]) }),
+            json!({ "vaults": only(&[&family, &recipes]) }),
+        ),
+        (
+            json!({ "ends_at": "2027-01-20T08:00:00Z" }),
+            json!({ "ends_at": LAST_MOMENT }),
+        ),
+        (json!({ "level": "read" }), json!({ "ends_at": null })),
+    ] {
+        assert_eq!(asks("change_agent_key", less.clone()).await, "ok", "{less}");
+        let came = asks("change_agent_key", more.clone()).await;
+        assert_eq!(came, "unusable", "{more}");
+    }
+    // No agent makes an admin key, and nobody one of this.
+    let raised = asks("change_agent_key", json!({ "level": "admin" })).await;
+    assert_eq!(raised, "not_for_an_agent_key");
+    let now = listed_key(&mut admin).await;
+    assert_eq!(now["level"], "read");
+    assert_eq!(now["vaults"], only(&[&family]));
+    assert_eq!(now["ends_at"], "2027-01-20T08:00:00Z");
+
+    assert_eq!(asks("cancel_agent_key", json!({})).await, "ok");
     assert_eq!(refused_words(&instance.app).await.0, 401);
     assert!(!keys_on_file(&data).to_string().contains(NAME));
     instance.stop().await;

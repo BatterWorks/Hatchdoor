@@ -238,7 +238,7 @@ How much an agent key lets its agent do. There are four, each including the one 
 _Avoid_: Scope (a Vault scope is which Vaults a read covers), permission, role
 
 **Admin key**:
-An agent key at the admin level, which only an admin can make and which always has an end date. Its agent can add and remove people, keep the groups, share any Vault, and help people who are not admins with their sign-in and their keys. It cannot change who is an admin, an admin's sign-in or keys, or how the instance signs people in and protects itself.
+An agent key at the admin level, which only an admin can make and which always has an end date. Its agent can add and remove people, keep the groups, share any Vault, help people who are not admins with their sign-in and their keys, and keep the other keys of the admin it works for. It cannot change who is an admin, an admin's sign-in, any admin key, a key of another admin, or how the instance signs people in and protects itself.
 _Avoid_: Root key, master key, service account
 
 **Carried-over key**:

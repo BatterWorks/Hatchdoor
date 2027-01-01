@@ -192,7 +192,7 @@ If `people.json`, `sign-ins.json`, `agent-keys.json` or `vault-access.json` is d
 - somebody adds a Vault or removes one, and an admin brings one back, deletes its files, takes it off the list or gives one to somebody else;
 - a Vault is shared with somebody or with a group, what they can do with it changes, or that ends, also when the Vault is removed or given away or the person or the group is removed, with the Vault, the person or the group and what they could do before and after. An admin who gives themselves access is in it too;
 - somebody leaves a Vault;
-- somebody makes, changes or cancels an agent key, or an admin does it for them, with whose key it is, its name, and what it could do before and after. Removing a person cancels their keys, and taking the admin role away cancels their admin keys, and each gets such a line;
+- somebody makes, changes or cancels an agent key, or an admin or an agent does it for them, with whose key it is, its name, and what it could do before and after. Removing a person cancels their keys, and taking the admin role away cancels their admin keys, and each gets such a line;
 - somebody signs out other devices of theirs, with a list of those devices. A change of password or phone that signs them out lists them in its own line.
 
 When an agent did it, the line names the person and the key.
@@ -235,18 +235,21 @@ An agent gets in with an **agent key**, which one person made for it and which w
 
 **A key stops** when somebody cancels it, when its end date passes and when its person is removed. An admin key also stops, for good, when its person is no longer an admin. Its person or an admin can cancel it, without any code. A cancelled key cannot come back.
 
-**Only two levels reach past notes.** At **Read** and **Read and write** a key does nothing but read and change notes. At **Manage** it also does an owner's work on the Vaults its person owns, and adds Vaults in their home folder. An **admin key** does an admin's work: people who are not admins, their ways in and their keys, the groups, every Vault, and the ordinary settings. It cannot open Settings or anybody's own page in the web app. An agent types no code from a phone, because its key is its proof. That is why only an admin makes an admin key, for an agent of their own, after typing their code, and why it lasts a year at most.
+**Only two levels reach past notes.** At **Read** and **Read and write** a key does nothing but read and change notes. At **Manage** it also does an owner's work on the Vaults its person owns, and adds Vaults in their home folder. An **admin key** does an admin's work: people who are not admins, their ways in and their keys, the groups, every Vault, and the ordinary settings. It also makes, changes and cancels the other keys of the admin it works for, up to **Manage**. That admin reads about each of these in **Since you were last here**, with the name of the agent's key. It cannot open Settings or anybody's own page in the web app. An agent types no code from a phone, because its key is its proof. That is why only an admin makes an admin key, for an agent of their own, after typing their code, and why it lasts a year at most.
 
 **What no key does, an admin key included.** An agent can be tricked by what it reads, so these take a person in the web app:
 
 - make somebody an admin, take the role away or remove an admin;
 - change how an admin signs in, their reset link and their codes included;
-- make or change an admin key, or any key of an admin. An admin key cannot make itself last longer either;
+- make, change or cancel an admin key, or turn another key into one. So an admin key cannot make itself last longer either;
+- make, change or cancel any key of an admin it does not work for, because such a key acts as that admin;
 - delete the files of a removed Vault, or take one off that list;
 - connect a folder outside the Vault mount, or list the folders of the server. A Vault an admin once connected from outside it and then removed is the exception: an admin key can bring that one back;
 - change the settings that protect the server: those of the [[#The Security page|Security page]], the two switches below, the public address, the list of allowed origins and the usage report.
 
 An admin key does not read every Vault. It can share one with its own admin and read it then. The owner sees that in the Vault's list, and it gets a line in the activity record.
+
+**If an admin key leaks**, cancel it, and then look for what it left behind. A key it made for its own admin, or for somebody else, goes on working. Go through the keys of everyone under **Agent access (MCP)**, cancel each one nobody knows, and look in the activity record for what else was done with the leaked key.
 
 Two switches in **Agent access (MCP)** count for every key at once. Changing either asks an admin for the code from their phone:
 

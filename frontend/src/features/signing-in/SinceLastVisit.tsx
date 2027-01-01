@@ -326,8 +326,9 @@ function News({
   onShowKeys: () => void;
 }) {
   const { settle, busy, error } = useSettle(notices, true);
-  // What an admin did to their keys was not them, and asks for no steps.
-  const isByAdmin = notices.every(({ key, by }) => key && by);
+  // What an admin or an agent did to their keys was not them, and asks for no
+  // steps.
+  const isByOthers = notices.every(({ key, by }) => key && by);
   const showKeys = useSettle(notices, true, onShowKeys);
   // Never a button: this can open while somebody is typing.
   const heading = useRef<HTMLHeadingElement>(null);
@@ -354,9 +355,9 @@ function News({
           onClick={settle}
           disabled={busy || showKeys.busy}
         >
-          {isByAdmin ? "Fine" : "That was me"}
+          {isByOthers ? "Fine" : "That was me"}
         </button>
-        {isByAdmin ? (
+        {isByOthers ? (
           <button
             type="button"
             className="settings-btn"
@@ -429,12 +430,14 @@ function KeyNews({
   agentKey,
   what,
   by,
+  byAgent,
   day,
   there,
 }: {
   agentKey: NoticedKey;
   what: keyof typeof DONE_TO_KEY;
   by: string | null;
+  byAgent?: string;
   day: string;
   there: ReactNode;
 }) {
@@ -443,13 +446,20 @@ function KeyNews({
   const can =
     what === "key_cancelled" ? null : <WhatItCan agentKey={agentKey} />;
   if (by) {
+    const doer = byAgent ? (
+      <>
+        Your agent <b>{byAgent}</b>
+      </>
+    ) : (
+      <b>{by}</b>
+    );
     return what === "key_made" ? (
       <>
-        <b>{by}</b> made an agent key for you on {day}: {name}.{can}
+        {doer} made an agent key for you on {day}: {name}.{can}
       </>
     ) : (
       <>
-        <b>{by}</b> {done} your agent key {name} on {day}.{can}
+        {doer} {done} your agent key {name} on {day}.{can}
       </>
     );
   }
@@ -498,6 +508,7 @@ function NewsLine({ notice, before }: { notice: Notice; before?: Notice }) {
         agentKey={notice.key}
         what={notice.what}
         by={notice.by}
+        byAgent={notice.by_agent}
         day={day}
         there={
           isThere ? (

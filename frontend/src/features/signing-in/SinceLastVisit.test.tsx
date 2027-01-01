@@ -391,6 +391,64 @@ it("names the admin who made a key, and asks for no steps", async () => {
   await waitFor(() => expect(server.page.notices).toEqual([]));
 });
 
+it("names the reader's own agent that did something to their keys", async () => {
+  const byAgent = (over: Partial<Notice>, name: string) =>
+    notice({
+      by: "robin",
+      by_agent: "Claude Code",
+      key: { id: name, name, level: "read", vaults: "every" },
+      ...over,
+    });
+  const server = fakeOwnPage({
+    notices: [
+      byAgent({ what: "key_made" }, "Codex"),
+      byAgent({ id: "n2", what: "key_changed" }, "Laptop"),
+      byAgent({ id: "n3", what: "key_cancelled" }, "Old one"),
+    ],
+  });
+  show();
+  const dialog = await screen.findByRole("dialog");
+  for (const line of [
+    "Your agent Claude Code made an agent key for you on 28 December: Codex. It can read every Vault you can reach.",
+    "Your agent Claude Code changed your agent key Laptop on 28 December. It can read every Vault you can reach.",
+    "Your agent Claude Code cancelled your agent key Old one on 28 December.",
+  ]) {
+    expect(dialog).toHaveTextContent(line);
+  }
+  expect(dialog).not.toHaveTextContent("robin");
+  expect(within(dialog).queryByText("That wasn't me")).toBeNull();
+  press("Fine");
+  await waitFor(() => expect(server.page.notices).toEqual([]));
+});
+
+it("closes however many keys an agent made", async () => {
+  const server = fakeOwnPage({
+    notices: Array.from({ length: 450 }, (_, number) =>
+      notice({
+        id: `n${number}`,
+        what: "key_made",
+        by: "robin",
+        by_agent: "Claude Code",
+        key: {
+          id: `k${number}`,
+          name: "Codex",
+          level: "read",
+          vaults: "every",
+        },
+      }),
+    ),
+  });
+  show();
+  await screen.findByRole("dialog");
+  press("Fine");
+  await waitFor(() => expect(server.page.notices).toEqual([]));
+  const sent = server.sent
+    .filter(([route]) => route === "notices/settle")
+    .map(([, body]) => (body as { ids: string[] }).ids.length);
+  expect(sent).toEqual([200, 200, 50]);
+  expect(await screen.findByText("What is new")).toBeVisible();
+});
+
 it.each([
   [
     "manage",

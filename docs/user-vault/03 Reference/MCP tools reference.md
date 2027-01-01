@@ -23,12 +23,12 @@ Every call carries an agent key, which one person made ([[Connect your agent]]).
 | `create_vault` with a new empty Vault or a Git address | | | Yes | Yes |
 | `create_vault` or `edit_vault` with a folder that is on the server | | | Only [[The security model#The shared token from 2.x\|the shared token from 2.x]] | Inside the Vault mount |
 | `list_people` | | | Names, groups and IDs | Also how people sign in, and their keys |
-| [People, groups, other people's keys, removed Vaults, settings](#people-groups-keys-and-settings) and `give_vault` | | | | Yes |
+| [People, groups, agent keys, removed Vaults, settings](#people-groups-keys-and-settings) and `give_vault` | | | | Yes |
 | `accept_gemma_terms`, `decline_gemma_terms` | | | | Yes |
 
 An **admin key** is one an admin made for an agent of their own, in the web app. It always has an end date, a year away at most, and it stops for good the moment its person is no longer an admin. It reaches every Vault that admin can open. A Vault the admin cannot open it manages without reading its notes, until it shares that Vault with its own admin. That share then shows in the Vault's access list like any other.
 
-**What no key does.** Some things take a person in the web app, whatever the key: making somebody an admin or taking that away, removing an admin or the person of a [[The security model#A public demo|public demo]], changing how an admin signs in, making or changing a key of an admin or any admin key, deleting the files of a removed Vault or taking one off that list, listing the folders of the server, and the settings that protect the server. For most of these there is no tool at all. An admin key that tries the rest through a tool that does the same for other people gets `not_for_an_agent_key`.
+**What no key does.** Some things take a person in the web app, whatever the key: making somebody an admin or taking that away, removing an admin or the person of a [[The security model#A public demo|public demo]], changing how an admin signs in, making, changing or cancelling an admin key or any key of an admin the agent does not work for, deleting the files of a removed Vault or taking one off that list, listing the folders of the server, and the settings that protect the server. For most of these there is no tool at all. An admin key that tries the rest through a tool that does the same for other people gets `not_for_an_agent_key`.
 
 **Refusals.** A Vault the key does not reach answers `vault_not_found`, the same as an ID that does not exist, and is left out of every list and collection read. A Vault it reaches without the level answers `vault_access_too_low`, with a message that names the level the key has and the one it takes: "This agent key has read, and that needs read and write." When the key is high enough and its person is not, the message names both: "This agent key has manage, and its person has only read and write on this Vault." Neither is retryable. Hatchdoor works the reach out again at every call, so both can change between two calls. A request without a key, or with one that was cancelled or has ended, answers HTTP `401` with JSON-RPC error `-32001`.
 
@@ -200,13 +200,13 @@ Take every ID from `list_people`, `list_vaults` or `list_removed_vaults`. A chan
 | `remove_outside_account` | `admin` | Take off the account that somebody connected at the outside sign-in service, and end the sign-ins they made with it: [[How to connect a sign-in service#Take somebody's account off]]. |
 | `add_group`, `rename_group`, `remove_group` | `admin` | Keep the groups. |
 | `add_person_to_group`, `remove_person_from_group` | `admin` | Put a person in a group, or take them out. |
-| `make_agent_key` | `admin` | Make a key at `read`, `read_write` or `manage` for somebody who is not an admin. Returns the key this one time. |
-| `change_agent_key` | `admin` | Change the name, level, Vaults or end date of such a key. What you leave out stays. |
-| `cancel_agent_key` | `admin` | Cancel such a key. |
+| `make_agent_key` | `admin` | Make a key at `read`, `read_write` or `manage` for the admin your agent works for, or for somebody who is not an admin. Returns the key this one time. |
+| `change_agent_key` | `admin` | Change the name, level, Vaults or end date of such a key. What you leave out stays. Refused for an admin key, the agent's own included. |
+| `cancel_agent_key` | `admin` | Cancel such a key. Refused for an admin key, the agent's own included. |
 | `get_settings` | `admin` | The settings an admin key can change, with their values and where each comes from. |
 | `change_settings` | `admin` | Change some of them, as in `{"settings": {"HATCHDOOR_NOTE_WIDTH": "wide"}}`. One that indexes every Vault again also needs `confirm_reindex: true`. |
 
-An invite link, a reset link and a new key each let their holder in as that person. Pass one to that person only, and never write it into a note. The links start with **Public address** from **Agent access (MCP)**, or else with the address your agent reaches Hatchdoor at.
+An invite link, a reset link and a new key each let their holder in as that person. Pass one to that person only, or put a key in the settings of the agent it is for, and never write it into a note. The links start with **Public address** from **Agent access (MCP)**, or else with the address your agent reaches Hatchdoor at.
 
 `change_settings` takes `HATCHDOOR_ARCHIVE_PREFIX`, `HATCHDOOR_EMBED_LAYERS`, `HATCHDOOR_SIDEBAR_CHANGED_ON_DISK`, `HATCHDOOR_SIDEBAR_RECENTLY_VIEWED`, `HATCHDOOR_NOTE_WIDTH`, `HATCHDOOR_MCP_RATE_LIMITS_ENABLED`, `HATCHDOOR_MAX_ATTACHMENT_BYTES`, `HATCHDOOR_MCP_MAX_BASE64_BYTES`, `HATCHDOOR_UPDATE_CHECK_ENABLED`, `HATCHDOOR_GIT_AUTHOR_NAME` and `HATCHDOOR_GIT_AUTHOR_EMAIL`. Any other, such as the two agent switches, the public address and the usage report, is refused with `not_for_an_agent_key`, and then nothing in that call is saved.
 

@@ -95,7 +95,8 @@ pub struct KeyOnFile {
     pub level: KeyLevel,
     pub vaults: KeyVaults,
     pub made_at: String,
-    /// The ID of who made it, when that was somebody else.
+    /// The ID of who made it, when that was somebody else. An agent of its
+    /// person's own is not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -225,7 +226,8 @@ pub struct ListedKey {
     /// A picked Vault the person does not reach now is left out.
     pub vaults: KeyVaults,
     pub made_at: String,
-    /// Who made it, by the name they have now, when that was not its person.
+    /// Who made it, by the name they have now, when that was neither its person
+    /// nor an agent of theirs.
     pub made_by: Option<String>,
     pub ends_at: Option<String>,
     pub ended: bool,
@@ -332,8 +334,8 @@ impl PeopleAccess {
     }
 
     /// Make a key for an agent of the person with this ID. An admin makes one
-    /// for somebody else, and an admin key makes one for a person who is no
-    /// admin. `proof` is as in [`Self::prove`].
+    /// for somebody else, and an admin key makes an ordinary one for its own
+    /// admin or for a person who is no admin. `proof` is as in [`Self::prove`].
     pub async fn make_key(
         &self,
         by: impl Into<Doer>,
@@ -343,10 +345,7 @@ impl PeopleAccess {
         caller: Caller,
     ) -> Result<MadeKey, Refused> {
         let by = by.into();
-        let own = by.in_person(&person_id).is_some();
-        if !own {
-            self.require_admin_for(&by, &person_id)?;
-        }
+        self.require_keys_of(&by, &person_id)?;
         let code = fingerprint::new_code().map_err(Refused::Failed)?;
         let made = MadeKey {
             id: new_id()?,
@@ -361,11 +360,7 @@ impl PeopleAccess {
             level: asked.level,
             vaults: asked.vaults,
             made_at: self.written_now(),
-            made_by: if own {
-                None
-            } else {
-                Some(by.named_person()?.id.clone())
-            },
+            made_by: Some(by.named_person()?.id.clone()).filter(|id| *id != person_id),
             ends_at: self.accept_end(asked.ends_at)?,
             last_used_at: None,
             person_id: Some(person_id.clone()),
@@ -378,7 +373,7 @@ impl PeopleAccess {
         self.prove_by(&by, proof, caller.address).await?;
         self.change_keys(by, caller, move |records, act| {
             records.proved_by(act.by, act.now)?;
-            records.may_change_keys_of(act, &person_id)?;
+            records.may_change_keys_of(act.by, &person_id, act.now)?;
             records.accept_admin_key(act.by, &key, act.now)?;
             let person = records.person(&person_id).ok_or(Refused::NoSuchPerson)?;
             if !person.has_joined() {
@@ -413,15 +408,14 @@ impl PeopleAccess {
             *ends_at = self.accept_end(ends_at.take())?;
         }
         let by = by.into();
-        if by.in_person(&person_id).is_none() {
-            self.require_admin_for(&by, &person_id)?;
-        }
+        self.require_keys_of(&by, &person_id)?;
         let gives_more = {
             let on_file = self.on_file();
             let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
             let before = records.key_of(&person_id, &key_id)?;
             let key = before.changed_by(change.clone());
             if !before.has_ended(self.inner.clock.now()) {
+                key.spares_admin_keys(&by)?;
                 before.may_become(&key)?;
                 records.accept_admin_key(&by, &key, self.inner.clock.now())?;
             }
@@ -431,8 +425,9 @@ impl PeopleAccess {
             self.prove_by(&by, proof, caller.address).await?;
         }
         self.change_keys(by, caller, move |records, act| {
-            records.may_change_keys_of(act, &person_id)?;
+            records.may_change_keys_of(act.by, &person_id, act.now)?;
             let before = records.key_of(&person_id, &key_id)?.clone();
+            before.spares_admin_keys(act.by)?;
             if before.has_ended(act.now) {
                 return Err(Refused::KeyEnded);
             }
@@ -467,8 +462,8 @@ impl PeopleAccess {
     }
 
     /// Cancel a key of the person with this ID, or take one that has ended off
-    /// the list. Its own person and any admin do, and an admin key does unless
-    /// that person is an admin. Nobody is asked for proof.
+    /// the list. Its own person and any admin do, and an admin key does as for
+    /// [`Self::make_key`]. Nobody is asked for proof.
     pub async fn cancel_key(
         &self,
         by: impl Into<Doer>,
@@ -477,8 +472,9 @@ impl PeopleAccess {
         caller: Caller,
     ) -> Result<(), Refused> {
         self.change_keys(by.into(), caller, move |records, act| {
-            records.may_change_keys_of(act, &person_id)?;
+            records.may_change_keys_of(act.by, &person_id, act.now)?;
             let key = records.key_of(&person_id, &key_id)?.clone();
+            key.spares_admin_keys(act.by)?;
             records.keys.retain(|each| each.id != key.id);
             let action = if key.has_ended(act.now) {
                 Action::KeyCleared
@@ -489,6 +485,13 @@ impl PeopleAccess {
             Ok(vec![records.key_entry(act, action, &key)])
         })
         .await
+    }
+
+    /// [`Records::may_change_keys_of`], before anything is asked of them.
+    fn require_keys_of(&self, by: &Doer, person_id: &str) -> Result<(), Refused> {
+        let on_file = self.on_file();
+        let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
+        records.may_change_keys_of(by, person_id, self.inner.clock.now())
     }
 
     async fn change_keys(
@@ -546,6 +549,15 @@ impl KeyOnFile {
             vaults: (change.vaults.or(every)).unwrap_or_else(|| self.vaults.clone()),
             ends_at: change.ends_at.unwrap_or_else(|| self.ends_at.clone()),
             ..self.clone()
+        }
+    }
+
+    /// No agent makes, changes or cancels an admin key, also when that would
+    /// only take away from it. Asked of a key as it is and as it would become.
+    fn spares_admin_keys(&self, by: &Doer) -> Result<(), Refused> {
+        match by {
+            Doer::Agent { .. } if self.level == KeyLevel::Admin => Err(Refused::NotForAKey),
+            _ => Ok(()),
         }
     }
 
@@ -672,13 +684,22 @@ impl Records {
     }
 
     /// Whether they may make, change or cancel a key of the person with this
-    /// ID: that person, an admin, or an admin key when that is no admin.
-    fn may_change_keys_of(&self, act: &Act<'_>, person_id: &str) -> Result<(), Refused> {
-        if act.by.in_person(person_id).is_some() {
+    /// ID: that person, an admin, or an admin key when that is its own admin or
+    /// no admin. A key of another admin would act as them.
+    fn may_change_keys_of(
+        &self,
+        by: &Doer,
+        person_id: &str,
+        now: SystemTime,
+    ) -> Result<(), Refused> {
+        if by.in_person(person_id).is_some() {
             return Ok(());
         }
-        self.admin_behind(act.by, act.now)?;
-        self.spares_admins(act.by, person_id)
+        self.admin_behind(by, now)?;
+        if by.own_agent_of(person_id).is_some() {
+            return Ok(());
+        }
+        self.spares_admins(by, person_id)
     }
 
     /// What an admin key has to be: made by a signed-in admin for themselves,
@@ -688,9 +709,7 @@ impl Records {
         if key.level != KeyLevel::Admin {
             return Ok(());
         }
-        if matches!(by, Doer::Agent { .. }) {
-            return Err(Refused::NotForAKey);
-        }
+        key.spares_admin_keys(by)?;
         self.admin_behind(by, now)?;
         if by.owner_of(key).is_none() {
             return unusable(
@@ -798,8 +817,9 @@ impl Records {
     }
 
     /// Tell its person on their other devices, or on all of them when an admin
-    /// did it. A second change to one key on one device takes the place of the
-    /// first, so that many of them push nothing else out of the list.
+    /// or an agent did it. A second change to one key on one device, or by one
+    /// agent of theirs, takes the place of the first, so that many of them push
+    /// nothing else out of the list.
     pub(super) fn tell_of_key(
         &mut self,
         act: &Act<'_>,
@@ -827,15 +847,39 @@ impl Records {
             CameFrom::default()
         };
         let person_id = key.person_id.as_deref().unwrap_or_default();
+        // Only an agent of the person's own is named. Another admin's shows as
+        // that admin.
+        let by_agent = act.by.own_agent_of(person_id);
+        let by_agent = by_agent.map(|agent| agent.key_name().to_string());
+        let works = self.keys.iter().filter(|each| !each.has_ended(act.now));
+        let works: Vec<String> = works.map(|each| each.id.clone()).collect();
         let person = self.person_mut(person_id).ok_or(Refused::NoSuchPerson)?;
         person.notices.retain(|notice| {
             let same_key = notice.key.as_ref().is_some_and(|told| told.id == key.id);
-            !(what == NoticeOf::KeyChanged && notice.what == what && same_key && notice.on == on)
+            let same_doer = notice.on == on && notice.by_agent == by_agent;
+            !(what == NoticeOf::KeyChanged && notice.what == what && same_key && same_doer)
         });
         person.tell(what, by, &on, &from, act.now)?;
         if let Some(notice) = person.notices.last_mut() {
             notice.key = Some(key.for_a_notice());
+            notice.by_agent = by_agent;
         }
+        // However many keys somebody else makes and cancels, word about one
+        // that still works stays.
+        let can_go = |notice: &Notice| {
+            let about = notice.key.as_ref().map(|key| &key.id);
+            notice.counts_as() == NoticeKind::KeysByOthers
+                && about.is_none_or(|id| !works.contains(id))
+        };
+        // Several can go at once: cancelling a key frees what was said of it
+        // before, and so does an end date.
+        let can_all_go = person.notices.iter().filter(|each| can_go(each)).count();
+        let mut too_many = can_all_go.saturating_sub(NOTICES_KEPT);
+        person.notices.retain(|notice| {
+            let goes = too_many > 0 && can_go(notice);
+            too_many -= usize::from(goes);
+            !goes
+        });
         Ok(())
     }
 

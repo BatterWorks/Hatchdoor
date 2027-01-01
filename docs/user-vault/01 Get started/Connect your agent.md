@@ -156,7 +156,7 @@ You choose the level when you make a key, and can change it later.
 
 Give an agent the lowest level that does the job. An agent reads what is in your notes, and a note can hold instructions somebody else wrote. The higher its key, the more a trick like that can do.
 
-Only an admin can choose **Admin**, for an agent of their own. Such a key always reaches every Vault that admin can open and needs an end date, a year away at most. Hatchdoor suggests 90 days. It stops at once when its person is no longer an admin. Some things stay out of its reach: other admins, any admin key, deleting the files of a Vault, and the settings that protect the server. [[The security model#Agent keys]] has the whole list.
+Only an admin can choose **Admin**, for an agent of their own. Such a key always reaches every Vault that admin can open and needs an end date, a year away at most. Hatchdoor suggests 90 days. It stops at once when its person is no longer an admin. It can make, change and cancel your other keys, so one agent can set up the rest. Some things stay out of its reach: other admins and their keys, any admin key, deleting the files of a Vault, and the settings that protect the server. [[The security model#Agent keys]] has the whole list.
 
 ## Change or cancel a key
 

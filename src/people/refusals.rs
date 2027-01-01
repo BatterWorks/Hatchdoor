@@ -376,7 +376,7 @@ impl Refused {
             }
             Refused::NotForAKey => (
                 "not_for_an_agent_key",
-                "No agent key does this. An admin does it in the web app: whether someone is an admin, how an admin signs in and their keys are theirs alone, and so are the files of a removed Vault and removing the person picked for a public demo.".to_string(),
+                "Your agent key cannot do this. An admin does it in the web app: whether someone is an admin, how an admin signs in, any admin key, the keys of an admin you do not work for, the files of a removed Vault, and removing the person picked for a public demo.".to_string(),
                 None,
             ),
             Refused::DemoPersonSetOnServer => (

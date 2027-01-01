@@ -647,7 +647,7 @@ pub(super) fn tools() -> Vec<Value> {
         ),
         tool(
             "make_agent_key",
-            "Make an agent key for a person who is not an admin, and get its secret, which nothing shows again. Give it to that person only. Needs an admin key. No tool makes an admin key.",
+            "Make an agent key for the admin you work for or for a person who is not an admin, and get its secret, which nothing shows again. Give it to that person or their agent only. Needs an admin key, and refuses any other admin. No tool makes an admin key.",
             json!({
                 "person_id": person,
                 "name": {"type": "string", "minLength": 1},
@@ -660,7 +660,7 @@ pub(super) fn tools() -> Vec<Value> {
         ),
         tool(
             "change_agent_key",
-            "Change the name, level, Vaults or end date of an agent key of a person who is not an admin. What is left out stays. Needs an admin key. A key that has ended can only be cancelled.",
+            "Change the name, level, Vaults or end date of an agent key of the admin you work for or of a person who is not an admin. What is left out stays. Needs an admin key, and refuses any other admin and every admin key, your own included. A key that has ended can only be cancelled.",
             json!({
                 "person_id": person,
                 "key_id": key,
@@ -674,7 +674,7 @@ pub(super) fn tools() -> Vec<Value> {
         ),
         tool(
             "cancel_agent_key",
-            "Cancel an agent key of a person who is not an admin. Its agent is refused from then on. Needs an admin key.",
+            "Cancel an agent key of the admin you work for or of a person who is not an admin. Its agent is refused from then on. Needs an admin key, and refuses any other admin and every admin key, your own included.",
             json!({"person_id": person, "key_id": key}),
             &["person_id", "key_id"],
             changes(),

@@ -127,8 +127,14 @@ async fn a_manage_key_does_its_owners_work_and_only_on_their_own_vaults() {
 /// An admin key as an admin asks for it: 90 days, as the page suggests.
 fn asked_admin(here: &Shared, name: &str) -> Value {
     let mut key = asked(name, "admin");
-    key["ends_at"] = json!(crate::people::written_time(here.instance.now() + 90 * DAY));
+    key["ends_at"] = end_in(here, 90);
     key
+}
+
+fn end_in(here: &Shared, days: u32) -> Value {
+    json!(crate::people::written_time(
+        here.instance.now() + days * DAY
+    ))
 }
 
 impl Shared {
@@ -520,7 +526,7 @@ async fn an_admin_key_touches_no_admin_no_admin_key_and_no_protection_setting() 
     let (key_id, secret) = here.admins(asked_admin(&here, "House keeper")).await;
     let ann = here.ann_id.clone();
     let me = own_id(&mut here.admin).await;
-    let (bens_id, _ben) = joined(&here.instance, &mut here.admin, "Ben").await;
+    let (bens_id, mut ben) = joined(&here.instance, &mut here.admin, "Ben").await;
     let proof = here.instance.next_code();
     let raise = json!({ "admin": true, "proof": proof });
     assert_eq!(
@@ -530,6 +536,15 @@ async fn an_admin_key_touches_no_admin_no_admin_key_and_no_protection_setting() 
         204
     );
     let (ordinary, _) = here.admins(asked("Reader", "read")).await;
+    let (second, _) = here.admins(asked_admin(&here, "Night shift")).await;
+    let mut bens = Vec::new();
+    for asked in [
+        asked("Ben's reader", "read"),
+        asked_admin(&here, "Ben's own"),
+    ] {
+        let made = make_at(&mut ben, &here.instance, SECOND_KEY, KEYS, asked).await;
+        bens.push(made.0);
+    }
     let everyone = people(&mut here.admin).await;
     let record = activity(&here.data).len();
 
@@ -550,16 +565,41 @@ async fn an_admin_key_touches_no_admin_no_admin_key_and_no_protection_setting() 
             ("cancel_reset_link", them.clone()),
             ("remove_authenticator", them.clone()),
             ("remove_outside_account", them.clone()),
-            ("make_agent_key", with(asked("Mine", "read"))),
+            ("make_agent_key", with(asked_admin(&here, "Mine"))),
         ]);
-        for key in [&key_id, &ordinary] {
-            tried.push((
-                "change_agent_key",
-                with(json!({ "key_id": key, "name": "Mine" })),
-            ));
+        // Of its own admin no admin key, itself included, and of another admin
+        // no key at all.
+        let keys = if admin == &me {
+            vec![&key_id, &second]
+        } else {
+            bens.iter().collect()
+        };
+        for key in keys {
+            for change in [
+                json!({ "name": "Mine" }),
+                json!({ "ends_at": end_in(&here, 10) }),
+                json!({ "ends_at": end_in(&here, 300) }),
+                json!({ "level": "read" }),
+                json!({ "level": "read", "vaults": only(&[&here.family]) }),
+                json!({ "level": "admin" }),
+            ] {
+                let mut change = with(change);
+                change["key_id"] = json!(key);
+                tried.push(("change_agent_key", change));
+            }
             tried.push(("cancel_agent_key", with(json!({ "key_id": key }))));
         }
     }
+    let for_ben = |level: &str| {
+        let mut key = asked("Mine", level);
+        key["person_id"] = json!(bens_id);
+        key
+    };
+    tried.extend(["read", "read_write", "manage"].map(|level| ("make_agent_key", for_ben(level))));
+    let raise = json!({
+        "person_id": me, "key_id": ordinary, "level": "admin", "ends_at": end_in(&here, 10),
+    });
+    tried.push(("change_agent_key", raise));
     let mut for_ann = asked_admin(&here, "Mine");
     for_ann["person_id"] = json!(ann);
     tried.push(("make_agent_key", for_ann));
@@ -625,15 +665,238 @@ async fn an_admin_key_touches_no_admin_no_admin_key_and_no_protection_setting() 
     here.instance.stop().await;
 }
 
+/// The person of the agent is an admin, and its key reaches what a key they
+/// made themselves would.
+#[tokio::test]
+async fn an_admin_key_makes_its_own_admin_ordinary_keys_that_reach_no_more_than_others() {
+    let mut here = shared_with_homes().await;
+    here.set("HATCHDOOR_MCP_RATE_LIMITS_ENABLED", "false").await;
+    let secret = here.admin_key("Claude Code").await;
+    let me = own_id(&mut here.admin).await;
+    let garden = super::own_vaults::add_by_name(&here.data, &mut here.ann, "Garden").await;
+    let garden = super::own_vaults::id_of(&garden);
+    let (family, diary) = (here.family.clone(), here.diary.clone());
+
+    for (level, writes, manages) in [
+        ("read", "vault_access_too_low", "vault_access_too_low"),
+        ("read_write", "ok", "vault_access_too_low"),
+        ("manage", "ok", "ok"),
+    ] {
+        let mut asking = asked("Codex", level);
+        asking["person_id"] = json!(me);
+        asking["vaults"] = only(&[&family]);
+        let made = here.does(&secret, "make_agent_key", asking).await;
+        let codex = made["key"].as_str().expect("a key").to_string();
+        assert_eq!(here.reads(&codex, &family).await, "ok", "{level}");
+        assert_eq!(here.writes(&codex, &family).await, writes, "{level}");
+        for other in [&diary, &garden] {
+            assert_eq!(here.reads(&codex, other).await, "vault_not_found");
+        }
+        for tool in ["disable_vault", "enable_vault"] {
+            let came = here.comes_to(&codex, tool, at_revision(&here, &family));
+            assert_eq!(came.await, manages, "{level}: {tool}");
+        }
+        // Not one of the three tools, which are an admin key's.
+        let shown = tools(&here, &codex).await;
+        let its = json!({ "person_id": me, "key_id": made["key_id"], "name": "Mine" });
+        let mut another = asked("Mine", "read");
+        another["person_id"] = json!(me);
+        for (tool, arguments) in [
+            ("make_agent_key", another),
+            ("change_agent_key", its.clone()),
+            (
+                "cancel_agent_key",
+                json!({ "person_id": me, "key_id": made["key_id"] }),
+            ),
+        ] {
+            assert!(shown.iter().all(|each| each["name"] != tool), "{level}");
+            let came = here.comes_to(&codex, tool, arguments).await;
+            assert_eq!(came, "vault_access_too_low", "{level}: {tool}");
+        }
+    }
+    here.instance.stop().await;
+}
+
+/// What they are told of the keys of theirs, as "what by by_agent name".
+fn told_of_keys(page: &Value) -> Vec<String> {
+    let notices = page["notices"].as_array().expect("notices").iter();
+    let about_keys = notices.filter(|notice| !notice["key"].is_null());
+    about_keys
+        .map(|notice| {
+            let fields = [
+                &notice["what"],
+                &notice["by"],
+                &notice["by_agent"],
+                &notice["key"]["name"],
+            ];
+            fields.map(|field| field.as_str().unwrap_or("-")).join(" ")
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn an_admin_hears_what_their_own_agent_did_to_their_keys() {
+    let mut here = shared().await;
+    let secret = here.admin_key("Claude").await;
+    let me = own_id(&mut here.admin).await;
+    let (laptop, laptop_secret) = here.admins(asked("Laptop", "read")).await;
+    let before = activity(&here.data).len();
+
+    let mut asking = asked("Codex", "read");
+    asking["person_id"] = json!(me);
+    let made = here.does(&secret, "make_agent_key", asking).await;
+    let more = json!({
+        "person_id": me, "key_id": laptop, "level": "read_write",
+        "vaults": only(&[&here.family]), "ends_at": end_in(&here, 30),
+    });
+    here.does(&secret, "change_agent_key", more).await;
+    assert_eq!(here.writes(&laptop_secret, &here.family).await, "ok");
+    assert_eq!(
+        here.reads(&laptop_secret, &here.work).await,
+        "vault_not_found"
+    );
+    let page = here.admin.page().await;
+    let keys = page["agent_keys"].as_array().expect("keys");
+    let codex = keys.iter().find(|key| key["id"] == made["key_id"]);
+    // Nobody else made it.
+    assert_eq!(codex.expect("the key")["made_by"], Value::Null);
+    let cancel = json!({ "person_id": me, "key_id": laptop });
+    here.does(&secret, "cancel_agent_key", cancel).await;
+    let app = &here.instance.app;
+    assert_eq!(
+        received(app, &laptop_secret).await,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // On the device they made the admin key with too: they did none of it.
+    let page = here.admin.page().await;
+    assert_eq!(
+        told_of_keys(&page),
+        [
+            format!("key_made {FIRST_ADMIN} Claude Codex"),
+            format!("key_changed {FIRST_ADMIN} Claude Laptop"),
+            format!("key_cancelled {FIRST_ADMIN} Claude Laptop"),
+        ]
+    );
+    let entries = here.entries_by(before, FIRST_ADMIN, "Claude");
+    let short: Vec<String> = entries
+        .iter()
+        .map(|entry| {
+            let fields = [
+                &entry["action"],
+                &entry["person"]["sign_in_name"],
+                &entry["key"]["name"],
+                &entry["level"],
+            ];
+            fields.map(|field| field.as_str().unwrap_or("-")).join(" ")
+        })
+        .collect();
+    assert_eq!(
+        short,
+        [
+            format!("key_made {FIRST_ADMIN} Codex read"),
+            format!("key_changed {FIRST_ADMIN} Laptop read_write"),
+            format!("key_cancelled {FIRST_ADMIN} Laptop read_write"),
+        ]
+    );
+
+    // Another agent's change to the same key hides none of the first one's.
+    let other = here.admin_key("Night shift").await;
+    for (by, name) in [(&secret, "Codex 2"), (&other, "Codex 3"), (&other, "Codex")] {
+        let rename = json!({ "person_id": me, "key_id": made["key_id"], "name": name });
+        here.does(by, "change_agent_key", rename).await;
+    }
+    assert_eq!(
+        told_of_keys(&here.admin.page().await)[3..],
+        [
+            format!("key_changed {FIRST_ADMIN} Claude Codex 2"),
+            format!("key_changed {FIRST_ADMIN} Night shift Codex"),
+        ]
+    );
+
+    // Somebody else hears of the admin alone, in a notice as it was before
+    // agents were named in one.
+    let mut asking = asked("Helper", "read");
+    asking["person_id"] = json!(here.ann_id);
+    here.does(&secret, "make_agent_key", asking).await;
+    let told_ann = [format!("key_made {FIRST_ADMIN} - Helper")];
+    assert_eq!(told_of_keys(&here.ann.page().await), told_ann);
+    let file = state_file(&here.data, "people.json");
+    let on_file = std::fs::read_to_string(file).expect("the people");
+    assert_eq!(on_file.matches("\"by_agent\"").count(), 5, "{on_file}");
+    let mut here = here.starts_again(&[]).await;
+    assert_eq!(told_of_keys(&here.ann.page().await), told_ann);
+    assert_eq!(told_of_keys(&here.admin.page().await).len(), 5);
+    here.instance.stop().await;
+}
+
+/// A leaked admin key could otherwise hide a key it leaves behind, and a
+/// sign-in of whoever has it.
+#[tokio::test]
+async fn keys_an_agent_makes_and_cancels_push_out_no_other_notice() {
+    let mut here = shared().await;
+    here.set("HATCHDOOR_MCP_RATE_LIMITS_ENABLED", "false").await;
+    let secret = here.admin_key("Claude").await;
+    let me = own_id(&mut here.admin).await;
+    // The browser that set it up hears of this one.
+    let mut phone = Browser::at(&here.instance, "192.168.1.40", CHROME);
+    here.instance.next_code();
+    let signing_in = json!({
+        "sign_in_name": FIRST_ADMIN,
+        "password": FIRST_PASSWORD,
+        "authenticator_code": code_shown(FIRST_KEY, here.instance.now()),
+        "keep_signed_in": true,
+    });
+    let signed_in = phone.ask("POST", "/api/v1/sign-in", Some(signing_in)).await;
+    assert_eq!(signed_in.status(), StatusCode::OK);
+
+    let make = |name: &str| {
+        let mut key = asked(name, "read");
+        key["person_id"] = json!(me);
+        key
+    };
+    here.does(&secret, "make_agent_key", make("Stays")).await;
+    let many = crate::people::NOTICES_KEPT + 1;
+    // One after the other, all at once, and with an end that passes instead.
+    let mut alive = Vec::new();
+    for number in 0..3 * many {
+        let mut key = make("Goes");
+        if number >= 2 * many {
+            key["ends_at"] = end_in(&here, 1);
+        }
+        let made = here.does(&secret, "make_agent_key", key).await;
+        let cancel = json!({ "person_id": me, "key_id": made["key_id"] });
+        if number < many {
+            here.does(&secret, "cancel_agent_key", cancel).await;
+        } else {
+            alive.push(cancel);
+        }
+    }
+    let told = told_of_keys(&here.admin.page().await);
+    let stays = format!("key_made {FIRST_ADMIN} Claude Stays");
+    assert_eq!(told[0], stays, "{told:?}");
+    here.instance.advance(2 * DAY);
+    for cancel in alive {
+        here.does(&secret, "cancel_agent_key", cancel).await;
+    }
+    let page = here.admin.page().await;
+    let told = told_of_keys(&page);
+    assert_eq!(told[0], stays, "{told:?}");
+    // The rest is about keys that are gone or ended, and makes room.
+    assert_eq!(told.len(), crate::people::NOTICES_KEPT + 1, "{told:?}");
+    // The oldest of those went, not the latest.
+    let latest = format!("key_cancelled {FIRST_ADMIN} Claude Goes");
+    assert_eq!(told.last(), Some(&latest), "{told:?}");
+    let notices = page["notices"].as_array().expect("notices");
+    let devices = notices.iter().filter(|each| each["what"] == "new_device");
+    assert_eq!(devices.count(), 1, "{page}");
+    here.instance.stop().await;
+}
+
 #[tokio::test]
 async fn an_admin_key_needs_an_end_within_a_year_and_stops_with_the_role() {
     let mut here = shared().await;
     let (bens_id, mut ben) = joined(&here.instance, &mut here.admin, "Ben").await;
-    let in_days = |here: &Shared, days: u32| {
-        json!(crate::people::written_time(
-            here.instance.now() + days * DAY
-        ))
-    };
     let mut asking = asked_admin(&here, "House keeper");
     asking["proof"] = json!(here.instance.next_code());
     // Ben is no admin yet.
@@ -641,7 +904,7 @@ async fn an_admin_key_needs_an_end_within_a_year_and_stops_with_the_role() {
     assert_eq!(came, no(403, "not_an_admin"));
     for (field, value) in [
         ("ends_at", Value::Null),
-        ("ends_at", in_days(&here, 367)),
+        ("ends_at", end_in(&here, 367)),
         ("vaults", only(&[&here.family])),
     ] {
         let mut wrong = asking.clone();
@@ -671,7 +934,7 @@ async fn an_admin_key_needs_an_end_within_a_year_and_stops_with_the_role() {
     let ordinary = make_at(&mut ben, &here.instance, app, KEYS, asked("Reader", "read")).await;
     here.does(&secret, "get_settings", json!({})).await;
     // It keeps an end within the year.
-    for end in [Value::Null, in_days(&here, 400)] {
+    for end in [Value::Null, end_in(&here, 400)] {
         let change = json!({ "ends_at": end });
         let came = came_to(&mut ben, "PATCH", &key_at(&key_id), Some(change)).await;
         assert_eq!(came, no(422, "unusable"));
@@ -698,7 +961,7 @@ async fn an_admin_key_needs_an_end_within_a_year_and_stops_with_the_role() {
         &mut ben,
         "PATCH",
         &key_at(&picky),
-        Some(raise(in_days(&here, 30))),
+        Some(raise(end_in(&here, 30))),
     )
     .await;
     assert_eq!(came, DONE);

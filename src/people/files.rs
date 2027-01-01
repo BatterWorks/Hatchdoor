@@ -110,8 +110,13 @@ pub struct Notice {
     /// The admin behind it, by the name of that day.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    /// The key of the person's own agent that did it, by its name of then. `by`
+    /// is then the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_agent: Option<String>,
     /// The device it happened on, as [`SignIn::known_as`] names it. Whoever
-    /// sits there is not asked about it. Empty for what an admin did.
+    /// sits there is not asked about it. Empty for what an admin or an agent
+    /// did.
     pub on: String,
     /// Devices nobody vouched for that answered it, for themselves alone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -127,6 +132,30 @@ pub struct Notice {
     pub public_demo: Option<PublicTime>,
     #[serde(flatten)]
     pub from: CameFrom,
+}
+
+impl Notice {
+    /// Notices of one kind push out no other: neither the times this was a
+    /// public demo nor what somebody else, an agent above all, did to the keys
+    /// takes the place of word about a sign-in.
+    pub(super) fn counts_as(&self) -> NoticeKind {
+        match self.what {
+            NoticeOf::PublicDemo => NoticeKind::PublicDemo,
+            NoticeOf::KeyMade | NoticeOf::KeyChanged | NoticeOf::KeyCancelled
+                if self.by.is_some() =>
+            {
+                NoticeKind::KeysByOthers
+            }
+            _ => NoticeKind::SignIn,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NoticeKind {
+    PublicDemo,
+    KeysByOthers,
+    SignIn,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

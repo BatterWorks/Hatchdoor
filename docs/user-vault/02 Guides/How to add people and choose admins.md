@@ -85,7 +85,7 @@ If you run a sign-in service such as Pocket ID or Authelia, people can use their
 
 Everyone makes keys for their own agents ([[Connect your agent]]). **Settings** → **Agent access (MCP)** lists all of them, sorted by person, and so does **Agent keys** on each person's page. **Cancel** stops a key at once. You see what a key may do, never the key itself.
 
-A key marked **admin key** does an admin's work on this server. Only an admin can make one, for an agent of their own, and it has an end date a year away at most. Taking the admin role from somebody stops their admin keys at once, and Hatchdoor names them before you confirm. Their other keys keep working. An agent with an admin key can do most of what this page describes, but it cannot touch an admin or another admin key: [[The security model#Agent keys]].
+A key marked **admin key** does an admin's work on this server. Only an admin can make one, for an agent of their own, and it has an end date a year away at most. Taking the admin role from somebody stops their admin keys at once, and Hatchdoor names them before you confirm. Their other keys keep working. An agent with an admin key can do most of what this page describes. It also makes, changes and cancels the other keys of the admin it works for, so you can ask one agent to make keys for the rest, and Hatchdoor tells you about each at your next visit. It cannot touch an admin key, the sign-in of an admin or the keys of another admin: [[The security model#Agent keys]].
 
 **Make a key for** a person, on their page, is for someone who would rather not do it themselves. The agent works as that person, never as you. You see the key once and pass it on, and Hatchdoor tells them about it at their next visit.
 

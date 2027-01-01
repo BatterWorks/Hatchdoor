@@ -62,6 +62,9 @@ export type Notice = Device & {
   at: string;
   /** The admin behind it, where one was. */
   by: string | null;
+  /** The reader's own agent that did it, by the name of its key. `by` is then
+   * the reader. */
+  by_agent?: string;
   /** The key as it was then, for a notice about one. */
   key?: NoticedKey;
   /** The outside sign-in service it is about. */
@@ -286,10 +289,25 @@ export const endSignIn = (id: string, proof?: string) =>
 export const endOtherSignIns = (proof?: string) =>
   change("sign-ins/end-others", { proof });
 
+const SETTLED_AT_ONCE = 200;
+
 /** The person has read these, so no device shows them again. `mine` when they
  * say that it was them, which makes a new device one of theirs. */
-export const settleNotices = (notices: Notice[], mine: boolean) =>
-  change("notices/settle", { ids: notices.map(({ id }) => id), mine });
+export async function settleNotices(
+  notices: Notice[],
+  mine: boolean,
+): Promise<Refusal | null> {
+  // The server takes about 450 at once, and an agent can have made more keys.
+  const ids = notices.map(({ id }) => id);
+  for (let from = 0; from < ids.length; from += SETTLED_AT_ONCE) {
+    const some = ids.slice(from, from + SETTLED_AT_ONCE);
+    const refusal = await change("notices/settle", { ids: some, mine });
+    if (refusal) {
+      return refusal;
+    }
+  }
+  return null;
+}
 
 /** A key for the app on a new phone. */
 export async function offerAuthenticator(): Promise<

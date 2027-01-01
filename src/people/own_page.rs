@@ -101,6 +101,10 @@ pub struct OwnNotice {
     pub at: String,
     /// The admin behind it, where one was.
     pub by: Option<String>,
+    /// The name of the agent key that did it, where that was an agent of the
+    /// person's own. `by` is then the person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by_agent: Option<String>,
     /// The same for two notices about one device. Its kind and address do not
     /// tell that: behind a proxy every address is the proxy's.
     pub device_id: String,
@@ -241,6 +245,7 @@ impl PeopleAccess {
                     what: notice.what,
                     at: notice.at.clone(),
                     by: notice.by.clone(),
+                    by_agent: notice.by_agent.clone(),
                     device_id: public_id(&notice.on),
                     key: notice.key.clone().map(|key| NoticedKey {
                         vaults: records.shown_picks(&key.vaults, &person.id),
