@@ -66,6 +66,13 @@ After a pass, `just check` remembers the tree it passed on in
 and stops at once. Any edit, committed or not, runs it again, and a failed run
 is never remembered. Deleting the file only costs a rerun.
 
+A test that panics prints file names and line numbers with `RUST_BACKTRACE=1`.
+Test builds hold no other debug information for the Rust code. To run a library
+test in a debugger, build with
+`CARGO_PROFILE_DEV_DEBUG=full cargo test --no-run --lib` and open the program
+whose path Cargo prints. Add `--features eval` for a test of the benchmark
+harness in the library.
+
 The offline benchmark harness (the `eval` and `index_microbench` binaries and
 the candle-backed embedders they sweep) sits behind the non-default `eval`
 feature, so a default build compiles none of it. Clippy therefore runs twice:

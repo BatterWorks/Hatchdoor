@@ -503,6 +503,12 @@ The backend builds with the newest stable Rust: `rust-toolchain.toml` names
 the `stable` channel rather than a version, so run `rustup update stable` first
 when your copy is older.
 
+Development and test builds keep only file names and line numbers as debug
+information for the Rust code (`debug = "line-tables-only"` in `Cargo.toml`),
+which is what a backtrace needs. To step through the code in a debugger, build
+with everything for that run: `CARGO_PROFILE_DEV_DEBUG=full cargo run`. The
+first such build compiles the dependencies again too.
+
 By default, local source runs bind to `127.0.0.1:42824` and start with no
 Vaults. Add one in Settings, or with `POST /api/v1/vaults`. For a ready-made
 set of development Vaults, use `just dev-start` instead (see `AGENTS.md`); its
