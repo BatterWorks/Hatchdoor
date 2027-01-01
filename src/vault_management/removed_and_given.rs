@@ -495,7 +495,7 @@ impl VaultCollectionManagement {
             .await
             .map_err(|refused| sharing_refused(gift.vault_id, refused))?;
         // Whoever added it and could not be saved as its owner is not that now.
-        self.forget_add(gift.vault_id);
+        self.forget_add(gift.vault_id, None);
         Ok(())
     }
 

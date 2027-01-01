@@ -23,29 +23,32 @@ pub(super) struct Unfinished<'a> {
 
 impl Unfinished<'_> {
     pub fn read<T: DeserializeOwned>(&self) -> Result<BTreeMap<VaultId, T>, VaultRegistryError> {
-        let path = self.path();
-        let unusable = |why: String| {
-            VaultRegistryError::Storage(format!(
-                "could not read the Vaults {} in '{}': {why}",
-                self.what,
-                path.display()
-            ))
-        };
-        let encoded = match fs::read(&path) {
-            Ok(encoded) => encoded,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(BTreeMap::new());
-            }
-            Err(error) => return Err(unusable(error.to_string())),
-        };
-        let stored: Stored<T> = serde_json::from_slice(&encoded)
-            .map_err(|_| unusable("it is not what Hatchdoor wrote".to_string()))?;
-        if stored.schema_version != SCHEMA_VERSION {
-            return Err(unusable(
-                "another release of Hatchdoor wrote it".to_string(),
-            ));
+        match self.encoded()? {
+            Some(encoded) => understood(&encoded).map_err(|why| self.unusable(why)),
+            None => Ok(BTreeMap::new()),
         }
-        Ok(stored.vaults)
+    }
+
+    /// Whether this release understands what is in it. An error is the disk's.
+    pub fn says_something<T: DeserializeOwned>(&self) -> Result<bool, VaultRegistryError> {
+        let encoded = self.encoded()?;
+        Ok(encoded.is_none_or(|encoded| understood::<T>(&encoded).is_ok()))
+    }
+
+    fn encoded(&self) -> Result<Option<Vec<u8>>, VaultRegistryError> {
+        match fs::read(self.path()) {
+            Ok(encoded) => Ok(Some(encoded)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(self.unusable(&error.to_string())),
+        }
+    }
+
+    fn unusable(&self, why: &str) -> VaultRegistryError {
+        VaultRegistryError::Storage(format!(
+            "could not read the Vaults {} in '{}': {why}",
+            self.what,
+            self.path().display()
+        ))
     }
 
     /// For whoever has the write lock.
@@ -75,7 +78,16 @@ impl Unfinished<'_> {
         }
     }
 
-    fn path(&self) -> PathBuf {
+    pub fn path(&self) -> PathBuf {
         self.registry.path.with_file_name(self.name)
     }
+}
+
+fn understood<T: DeserializeOwned>(encoded: &[u8]) -> Result<BTreeMap<VaultId, T>, &'static str> {
+    let stored: Stored<T> =
+        serde_json::from_slice(encoded).map_err(|_| "it is not what Hatchdoor wrote")?;
+    if stored.schema_version != SCHEMA_VERSION {
+        return Err("another release of Hatchdoor wrote it");
+    }
+    Ok(stored.vaults)
 }

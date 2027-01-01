@@ -242,7 +242,11 @@ async fn open_pages_and_agents_hear_of_a_change_whose_caller_hung_up() {
     ];
     for (method, uri, sent) in changes {
         let mut pages = here.instance.vaults().subscribe_revisions();
-        pages.mark_unchanged();
+        // Nothing else has news.
+        while tokio::time::timeout(A_MOMENT, pages.changed())
+            .await
+            .is_ok()
+        {}
         hang_up_while_it_waits(&here.instance, &mut here.admin, (method, &uri, sent)).await;
         let heard = tokio::time::timeout(Duration::from_secs(20), pages.changed()).await;
         assert!(heard.is_ok(), "no page heard of {method} {uri}");
@@ -261,8 +265,8 @@ async fn open_pages_and_agents_hear_of_a_change_whose_caller_hung_up() {
     here.instance.stop().await;
 }
 
-/// Its files are deleted only once its removal has ended, whatever of that is
-/// still to come.
+/// An edit or a deletion waits for the whole removal, also once the Vault no
+/// longer runs.
 #[tokio::test]
 async fn whoever_waits_for_a_removed_vault_waits_for_the_whole_removal() {
     let data = with_a_people_folder();

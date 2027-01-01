@@ -52,6 +52,16 @@ pub(crate) enum FirstContent {
     },
 }
 
+impl AddUnderWay {
+    /// One of them only: two edits at once can want the same folder, and the
+    /// one that does not get it forgets its own.
+    fn forget(&mut self, folder: &Path) {
+        if let Some(at) = self.made.iter().rposition(|made| made.path == folder) {
+            self.made.remove(at);
+        }
+    }
+}
+
 impl VaultRegistryStore {
     /// What an earlier note of this Vault has, and that is still to be done,
     /// stays in it: an owner to save, or the folder of an edit made meanwhile.
@@ -68,9 +78,16 @@ impl VaultRegistryStore {
         })
     }
 
-    pub(crate) fn forget_add(&self, vault_id: VaultId) -> Result<(), VaultRegistryError> {
-        self.change_adds(|adds| {
-            adds.remove(&vault_id);
+    /// Whose the Vault is needs no saving any more, and the folder that was
+    /// made for it is settled. The folder of an edit made meanwhile stays noted.
+    pub(crate) fn forget_add(
+        &self,
+        vault_id: VaultId,
+        folder: Option<&Path>,
+    ) -> Result<(), VaultRegistryError> {
+        self.change_noted(vault_id, |under_way| {
+            under_way.added_by = None;
+            folder.into_iter().for_each(|path| under_way.forget(path));
         })
     }
 
@@ -81,9 +98,22 @@ impl VaultRegistryStore {
         vault_id: VaultId,
         folder: &Path,
     ) -> Result<(), VaultRegistryError> {
+        self.change_noted(vault_id, |under_way| under_way.forget(folder))
+    }
+
+    /// The start of the server did all of it.
+    pub(crate) fn forget_settled(&self, vault_id: VaultId) -> Result<(), VaultRegistryError> {
+        self.change_noted(vault_id, |under_way| *under_way = AddUnderWay::default())
+    }
+
+    fn change_noted(
+        &self,
+        vault_id: VaultId,
+        change: impl FnOnce(&mut AddUnderWay),
+    ) -> Result<(), VaultRegistryError> {
         self.change_adds(|adds| {
             if let Some(under_way) = adds.get_mut(&vault_id) {
-                under_way.made.retain(|made| made.path != folder);
+                change(under_way);
                 if *under_way == AddUnderWay::default() {
                     adds.remove(&vault_id);
                 }
@@ -91,14 +121,22 @@ impl VaultRegistryStore {
         })
     }
 
-    /// Put a note that cannot be read out of the way of the next one. Answers
-    /// with where it is now.
-    pub(crate) fn set_adds_aside(&self) -> std::io::Result<PathBuf> {
-        let unreadable = self
-            .path
-            .with_file_name("vaults-being-added.unreadable.json");
-        fs::rename(self.path.with_file_name(ADDING_FILE), &unreadable)?;
-        Ok(unreadable)
+    /// Put a note that says nothing to this release out of the way of the next
+    /// one, and answer with where it is now. One that the disk does not give
+    /// stays, and so does one it gives now.
+    pub(crate) fn set_adds_aside(&self) -> Result<Option<PathBuf>, VaultRegistryError> {
+        let note = self.adding_file();
+        if note.says_something::<AddUnderWay>()? {
+            return Ok(None);
+        }
+        let aside = (1..)
+            .map(|nth| format!("vaults-being-added.unreadable-{nth}.json"))
+            .map(|name| self.path.with_file_name(name))
+            .find(|aside| !aside.exists())
+            .expect("a free name");
+        fs::rename(note.path(), &aside)
+            .map_err(|error| VaultRegistryError::Storage(error.to_string()))?;
+        Ok(Some(aside))
     }
 
     fn change_adds(

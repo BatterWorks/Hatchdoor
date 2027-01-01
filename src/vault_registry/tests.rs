@@ -2934,7 +2934,25 @@ fn a_note_of_an_add_keeps_what_others_still_have_to_do() {
     store.forget_made(id, &first.path).expect("forgotten");
     let made = Vec::new();
     assert_eq!(noted(), AddUnderWay { added_by, made });
-    store.forget_add(id).expect("forgotten");
+
+    // The one of two edits that does not get the folder forgets its own only,
+    // and so does an add that ends while an edit goes on.
+    for _ in 0..2 {
+        let made = Some(first.clone());
+        store.note_add(id, None, made).expect("noted");
+    }
+    store.forget_made(id, &first.path).expect("forgotten");
+    assert_eq!(noted().made, [first.clone()]);
+    store.forget_add(id, None).expect("forgotten");
+    let made = vec![first.clone()];
+    assert_eq!(
+        noted(),
+        AddUnderWay {
+            added_by: None,
+            made
+        }
+    );
+    store.forget_settled(id).expect("forgotten");
 
     // One with nothing left to do leaves nothing, the file included.
     store
@@ -2942,4 +2960,25 @@ fn a_note_of_an_add_keeps_what_others_still_have_to_do() {
         .expect("noted");
     store.forget_made(id, &first.path).expect("forgotten");
     assert!(!folder.path().join("vaults-being-added.json").exists());
+}
+
+#[test]
+fn only_a_note_that_says_nothing_is_set_aside_and_never_over_an_earlier_one() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let store = VaultRegistryStore::new(folder.path().join("vaults.json"));
+    let note = folder.path().join("vaults-being-added.json");
+    assert_eq!(store.set_adds_aside().expect("nothing to do"), None);
+
+    // The disk does not give it.
+    std::fs::create_dir(&note).expect("in its place");
+    assert!(store.set_adds_aside().is_err());
+    assert!(note.is_dir());
+    std::fs::remove_dir(&note).expect("removed");
+
+    for unreadable in ["{", "["] {
+        std::fs::write(&note, unreadable).expect("note");
+        let aside = store.set_adds_aside().expect("set aside").expect("a place");
+        assert_eq!(std::fs::read_to_string(aside).expect("kept"), unreadable);
+    }
+    assert_eq!(std::fs::read_dir(folder.path()).expect("folder").count(), 2);
 }

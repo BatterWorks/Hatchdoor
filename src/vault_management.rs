@@ -1045,7 +1045,7 @@ impl VaultCollectionManagement {
         let people = &self.state.people;
         let owned = people.own_added_vault(&self.access, vault, cloned_into, made.is_none());
         match owned.await {
-            Ok(()) => self.forget_add(vault_id),
+            Ok(()) => self.forget_add(vault_id, made.as_ref()),
             Err(refused) => {
                 error!(%vault_id, ?refused, "Could not save who owns a new Vault");
                 // Someone who is no admin would never see the Vault they made,

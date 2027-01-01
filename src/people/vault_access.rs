@@ -437,13 +437,11 @@ impl PeopleAccess {
             .map_err(|error| Refused::Failed(error.to_string()))?;
         let then = files::read_time(&entry.at)
             .ok_or_else(|| Refused::Failed("no time it was added at".to_string()))?;
-        // The entry is written last, so where there is one the owner is saved. A
-        // later edit can still have made the Vault a clone.
-        if self.says_it_was_added(vault_id)? {
-            return cloned_into.map_or(Ok(()), |clone| self.note_clone_moved(vault_id, clone));
-        }
+        // The entry is written last, yet it can be there although the disk then
+        // failed and the owner was taken back.
+        let is_recorded = self.says_it_was_added(vault_id)?;
         self.change(Unsaved::Undone, |records| {
-            if let Some(key_id) = &added_by.agent_key {
+            if let Some(key_id) = added_by.agent_key.as_ref().filter(|_| !is_recorded) {
                 let key = records.keys.iter().find(|key| key.id == *key_id);
                 let agent = key
                     .and_then(|key| records.agent_of(key, then))
@@ -459,7 +457,7 @@ impl PeopleAccess {
                 on_file.owner = on_file.owner.take().or(owner);
                 on_file.cloned_into = cloned_into.or(on_file.cloned_into.take());
             }
-            Ok(vec![entry])
+            Ok(if is_recorded { Vec::new() } else { vec![entry] })
         })
     }
 

@@ -103,8 +103,18 @@ async fn a_vault_saved_before_its_owner_has_them_after_the_next_start() {
         assert_eq!(added_entries(&data).len(), 0);
         let noted = std::fs::read(state_file(&data, NOTE)).expect("noted");
 
-        // The second time everything but the note had been saved.
-        for _ in 0..2 {
+        let access = state_file(&data, "vault-access.json");
+        let nobodys = std::fs::read(&access).ok();
+
+        // The second time everything but the note had been saved, and the third
+        // time the disk failed once the record had its line.
+        for nth in 0..3 {
+            if nth == 2 {
+                match &nobodys {
+                    Some(nobodys) => std::fs::write(&access, nobodys).expect("as before"),
+                    None => std::fs::remove_file(&access).expect("as before"),
+                }
+            }
             let instance = start(&data, &stopped_clock()).await;
             assert!(is_settled(&data), "{source}");
             let seen = listing(&mut with_cookies_of(&ann, &instance)).await;
@@ -247,7 +257,7 @@ async fn a_folder_an_admin_connected_has_them_after_a_kill_and_nobody_gets_an_or
 /// that is gone by then adds nothing.
 #[tokio::test]
 async fn a_vault_an_agent_was_adding_is_its_persons_while_the_key_is_there() {
-    for key_is_there in [true, false] {
+    for (key_is_there, has_a_note) in [(true, false), (false, false), (false, true)] {
         let mut here = shared_with_homes().await;
         let picks_one =
             json!({ "name": "Gardener", "level": "manage", "vaults": only(&[&here.family]) });
@@ -276,6 +286,11 @@ async fn a_vault_an_agent_was_adding_is_its_persons_while_the_key_is_there() {
             std::fs::write(&file, keys.to_string()).expect("keys");
         }
 
+        let folder = data.path().join("people/Ann/Garden");
+        if has_a_note {
+            std::fs::write(folder.join("Roses.md"), "# Roses").expect("note");
+        }
+
         let instance = start(&data, &stopped_clock()).await;
         assert!(is_settled(&data));
         let mut ann = with_cookies_of(&ann, &instance);
@@ -283,13 +298,12 @@ async fn a_vault_an_agent_was_adding_is_its_persons_while_the_key_is_there() {
         let garden =
             (seen.as_array().expect("Vaults").iter()).find(|vault| vault["name"] == "Garden");
         assert_eq!(garden.is_some(), key_is_there);
-        assert_eq!(data.path().join("people/Ann/Garden").exists(), key_is_there);
+        assert_eq!(folder.exists(), key_is_there || has_a_note);
         let Some(garden) = garden else {
-            assert!(
-                read_list(&data)
-                    .values()
-                    .all(|vault| vault["name"] != "Garden")
-            );
+            // With a note in it, it stays for the admins.
+            let listed = read_list(&data);
+            let is_listed = listed.values().any(|vault| vault["name"] == "Garden");
+            assert_eq!(is_listed, has_a_note);
             instance.stop().await;
             continue;
         };
@@ -376,7 +390,7 @@ async fn a_note_that_cannot_be_read_is_kept_and_stops_no_vault_from_being_added(
         let instance = start(&data, &stopped_clock()).await;
         admin.moves_to(&instance);
         add_by_name(&data, &mut admin, "Garden").await;
-        let kept = state_file(&data, "vaults-being-added.unreadable.json");
+        let kept = state_file(&data, "vaults-being-added.unreadable-1.json");
         assert_eq!(std::fs::read_to_string(kept).expect("kept"), unreadable);
         instance.stop().await;
     }

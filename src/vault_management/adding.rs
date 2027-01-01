@@ -44,6 +44,16 @@ impl MadeFolder {
         }
     }
 
+    /// Nobody put anything in it, Hatchdoor included.
+    fn is_untouched(&self) -> bool {
+        match self.holds {
+            FirstContent::Clone { .. } => crate::git::home_clone::is_to_download(&self.path),
+            FirstContent::Nothing => {
+                std::fs::read_dir(&self.path).is_ok_and(|mut inside| inside.next().is_none())
+            }
+        }
+    }
+
     fn is_of(&self, vault: &VaultDefinition) -> bool {
         LocalFolders::as_written(vault.source()).is_some_and(|on| {
             canonical_or_normalized(&on.checked) == canonical_or_normalized(&self.path)
@@ -69,7 +79,7 @@ impl VaultCollectionManagement {
         let Some(made) = made else { return Ok(()) };
         made.make().map_err(|error| {
             if is_new {
-                self.forget_add(vault_id);
+                self.forget_add(vault_id, Some(made));
             } else {
                 self.forget_made(vault_id, made);
             }
@@ -78,8 +88,10 @@ impl VaultCollectionManagement {
     }
 
     /// Its owner is on file, or it is not on the list.
-    pub(super) fn forget_add(&self, vault_id: VaultId) {
-        log_unforgotten(vault_id, self.state.vault_registry.forget_add(vault_id));
+    pub(super) fn forget_add(&self, vault_id: VaultId, made: Option<&MadeFolder>) {
+        let folder = made.map(|made| made.path.as_path());
+        let registry = &self.state.vault_registry;
+        log_unforgotten(vault_id, registry.forget_add(vault_id, folder));
     }
 
     /// The same after an edit.
@@ -98,7 +110,7 @@ impl VaultCollectionManagement {
         if let Some(made) = made {
             made.take_back();
         }
-        self.forget_add(vault_id);
+        self.forget_add(vault_id, made);
     }
 
     /// The Vault stays where it was before the edit, unless the save failed as
@@ -143,11 +155,11 @@ pub(crate) fn settle_stopped_adds(registry: &VaultRegistryStore, people: &People
         Err(error) => {
             // Kept, it would be in the way of every Vault that is added.
             match registry.set_adds_aside() {
-                Ok(kept) => {
+                Ok(Some(kept)) => {
                     error!(%error, kept = %kept.display(), "Could not read which Vaults were being added. An admin finds one that has no owner in the Vault list")
                 }
-                Err(second) => {
-                    error!(%error, %second, "Could not read which Vaults were being added")
+                Ok(None) | Err(_) => {
+                    error!(%error, "Could not read which Vaults were being added. The next start tries again")
                 }
             }
             return;
@@ -155,7 +167,7 @@ pub(crate) fn settle_stopped_adds(registry: &VaultRegistryStore, people: &People
     };
     for (vault_id, under_way) in adds {
         let settled = settle(registry, people, vault_id, &under_way).and_then(|()| {
-            let forgotten = registry.forget_add(vault_id);
+            let forgotten = registry.forget_settled(vault_id);
             forgotten.map_err(|error| error.to_string())
         });
         match settled {
@@ -195,12 +207,18 @@ fn settle(
             Ok(()) => {}
             Err(Refused::Failed(error)) => return Err(error),
             Err(refused @ Refused::Damaged) => return Err(format!("{refused:?}")),
-            // An agent whose key ended since it asked. The same as while the
-            // server goes on.
+            // An agent whose key ended since it asked. Once somebody put
+            // something in the Vault, or removed it, it is the admins' to say.
             Err(refused) => {
-                warn!(%vault_id, ?refused, "Took a Vault off the list that nobody may add");
-                let taken_off = registry.take_off(vault_id);
-                taken_off.map_err(|error| error.to_string())?;
+                let its_own = made.iter().find(|made| made.is_of(vault));
+                let is_listed = listed(registry)?.definition(vault_id).is_some();
+                if is_listed && its_own.is_some_and(MadeFolder::is_untouched) {
+                    warn!(%vault_id, ?refused, "Took a Vault off the list that nobody may add");
+                    let taken_off = registry.take_off(vault_id);
+                    taken_off.map_err(|error| error.to_string())?;
+                } else {
+                    warn!(%vault_id, ?refused, "A Vault has no owner: whoever added it may not");
+                }
             }
         }
     }
@@ -215,13 +233,16 @@ fn settle(
 
 /// Every Vault on the list, and every removed one.
 fn known_vaults(registry: &VaultRegistryStore) -> Result<Vec<VaultDefinition>, String> {
-    let VaultRegistryState::Ready(listed) = registry.load().map_err(|error| error.to_string())?
-    else {
-        return Err("the list of Vaults can't be read".to_string());
-    };
     let removed = registry.removed().map_err(|error| error.to_string())?;
     let removed = removed.into_iter().map(|removed| removed.definition);
-    Ok(listed.definitions().chain(removed).collect())
+    Ok(listed(registry)?.definitions().chain(removed).collect())
+}
+
+fn listed(registry: &VaultRegistryStore) -> Result<VaultRegistrySnapshot, String> {
+    match registry.load().map_err(|error| error.to_string())? {
+        VaultRegistryState::Ready(listed) => Ok(listed),
+        _ => Err("the list of Vaults can't be read".to_string()),
+    }
 }
 
 #[cfg(test)]
