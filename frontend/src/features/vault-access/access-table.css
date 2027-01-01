@@ -155,11 +155,18 @@ button.access-square[aria-expanded="true"] {
   position: fixed;
   z-index: 35;
   width: 15.5rem;
+  overflow-wrap: break-word;
 }
 
 .access-menu .topbar-menu {
+  grid-template-columns: minmax(0, 1fr);
   position: static;
   min-width: 0;
+}
+
+/* "Only through" a group, whose name can be one long word. */
+.access-menu .ui-button {
+  overflow-wrap: anywhere;
 }
 
 .access-menu-words {

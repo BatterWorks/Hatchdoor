@@ -201,6 +201,10 @@
   cursor: pointer;
 }
 
+.access-tick > span {
+  min-width: 0;
+}
+
 .access-tick input {
   flex: none;
   width: 1.15rem;

@@ -11,6 +11,10 @@
   justify-content: space-between;
 }
 
+.person-waiting > span {
+  min-width: 0;
+}
+
 .person-waiting .settings-mini {
   flex: none;
 }
@@ -35,6 +39,8 @@
 }
 
 .choice-chip {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 0.4rem 0.7rem;
   border: 1px solid var(--rule-strong);
   border-radius: 0;

@@ -8322,6 +8322,7 @@ route tests, and full frontend checks.
 - `frontend/src/features/settings/OpenLine.tsx`
 - `frontend/src/features/settings/SettingsPart.tsx`
 - `frontend/src/features/settings/settings.css`
+- `frontend/src/features/settings/longText.test.ts`
 - `frontend/src/features/settings/SettingsPage.test.tsx`
 
 **Public contract:** `frontend/src/features/settings/index.ts` is what other
@@ -8661,7 +8662,7 @@ throws it away (#1006).
 
 **Validation:** `SettingsPage.test.tsx`, `VaultSettingsIndex.test.tsx`,
 `VaultCreation.test.tsx`, `FolderPicker.test.tsx`, `UnsavedDrafts.test.tsx`,
-`app/LeaveGuard.test.tsx`, affected shell tests
+`longText.test.ts`, `app/LeaveGuard.test.tsx`, affected shell tests
 (`App.startup-workspace-states.test.tsx` covers the zero-Vault entry point),
 frontend typecheck, then full frontend checks.
 

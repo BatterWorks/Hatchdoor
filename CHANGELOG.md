@@ -91,6 +91,7 @@
 - A server that is killed while a Vault is added finishes it at its next start: the Vault has the owner who added it, and one that never got on the list leaves no empty folder behind. The same goes for an edit that makes a Vault a clone. [#1077]
 - A server that is killed while the folder of a Vault moves loses nothing at its next start. When a Git address was being changed, the old clone goes back to its place with its unsent commits, or stays whole in `retired-checkouts` when the new address was already saved. Before, such a Vault could point at a folder that was no longer there, or download its old address again. A stopped gift is also settled on storage such as mergerfs, which gives a renamed folder another number, and a clone that stays in the new folder after one can still be given another Git address. [#1073]
 - Text you typed on while another note had its address no longer waits for your next keystroke. When an earlier save was still unanswered, the page called that text saved, although only the copy in your browser had it. It now stays unsaved, and is sent by itself once the note has its address back. The same goes for text that was still waiting when you opened Source and left it again. In Source, the message that there is no note at this address, or a different one, goes away when the note turns out to be there. [#1071]
+- In **Settings**, a long value no longer covers its name. A folder path, a repository address, a commit identity or a list of websites that does not fit beside its name goes on a line of its own under it and can be read in full, on a phone and on a computer. In **Unsaved drafts**, a note with a long path no longer pushes the date and the buttons off the page, and a long word in a Vault name breaks where it used to run off a page or a dialog of Settings. [#1078]
 
 [#1034]: https://github.com/BatterWorks/Hatchdoor/issues/1034
 [#1035]: https://github.com/BatterWorks/Hatchdoor/issues/1035
@@ -117,6 +118,7 @@
 [#1071]: https://github.com/BatterWorks/Hatchdoor/issues/1071
 [#1073]: https://github.com/BatterWorks/Hatchdoor/issues/1073
 [#1077]: https://github.com/BatterWorks/Hatchdoor/issues/1077
+[#1078]: https://github.com/BatterWorks/Hatchdoor/issues/1078
 
 ## v2.12.1 - 2026-12-30
 
