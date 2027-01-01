@@ -26,10 +26,10 @@ pub use managed_sync::{
 pub use managed_task::{
     CONFLICT_CODE, DEFAULT_POLL_INTERVAL, DEFAULT_TICK_INTERVAL, GitPollingClock, HomeClone,
     ManagedGitOutcome, ManagedGitScheduler, ManagedGitTurnConfig, RecoveryFailure, RecoveryResult,
-    RetiredCheckout, restore_home_clone, restore_retired_checkout, retire_home_clone,
-    retire_managed_checkout, run_existing_git_commit_turn, run_existing_git_recovery_turn,
-    run_existing_git_remote_turn, run_managed_git_commit_turn, run_managed_git_turn,
-    run_managed_recovery_turn, spawn_scheduler_tick,
+    RetiredCheckout, put_clone_back, retire_home_clone, retire_managed_checkout,
+    run_existing_git_commit_turn, run_existing_git_recovery_turn, run_existing_git_remote_turn,
+    run_managed_git_commit_turn, run_managed_git_turn, run_managed_recovery_turn,
+    spawn_scheduler_tick,
 };
 pub use message::{
     PendingBatch, WriteActor, WriteLedger, WriteOrigin, WriteRecord, build_commit_message,

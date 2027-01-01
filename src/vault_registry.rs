@@ -21,7 +21,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 mod moving;
 mod removed;
 
-pub(crate) use moving::MoveUnderWay;
+pub(crate) use moving::{MoveUnderWay, Purpose};
 pub(crate) use removed::HeldVault;
 pub use removed::RemovedVault;
 
@@ -726,10 +726,25 @@ pub enum VaultRegistryState {
 /// source identity.
 pub struct PendingEdit<'a> {
     pub previous: &'a VaultSource,
+    /// The source as it is about to be saved.
+    pub next: &'a VaultSource,
     /// The commit identity the Vault had before this edit, for work committed
     /// under its old definition.
     pub previous_commit_identity: Option<&'a VaultCommitIdentity>,
     pub identity_changed: bool,
+    registry: &'a VaultRegistryStore,
+}
+
+impl PendingEdit<'_> {
+    /// [`VaultRegistryStore::note_move`] for the edit itself, which has the
+    /// write lock already.
+    pub(crate) fn note_move(
+        &self,
+        vault_id: VaultId,
+        under_way: MoveUnderWay,
+    ) -> Result<(), VaultRegistryError> {
+        self.registry.note_move_unlocked(vault_id, under_way)
+    }
 }
 
 /// Why [`VaultRegistryStore::edit_prepared`] saved nothing: the registry
@@ -1129,8 +1144,10 @@ impl VaultRegistryStore {
         self.commit_prepared(expected_revision, vaults, local_history, || {
             prepare(PendingEdit {
                 previous: &existing.source,
+                next: &next,
                 previous_commit_identity: existing.commit_identity.as_ref(),
                 identity_changed,
+                registry: self,
             })
         })
     }

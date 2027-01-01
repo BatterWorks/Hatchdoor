@@ -5,13 +5,16 @@
 //! A folder moves or goes only when it is the Vault and nothing more:
 //! [`WholeFolder`] is where that is settled for both.
 
-use super::placing::MadeFolder;
+use super::placing::{MadeFolder, clear_earlier, end_set_aside, is_change_on_file};
 use super::*;
 use crate::folder_move::{self, MovedFolder, Route, delete_folder, move_folder};
 use crate::git::{ManagedCheckoutLease, home_clone};
 use crate::home_folders;
 use crate::people::PeopleAccess;
-use crate::vault_registry::{HeldVault, MoveUnderWay, RemovedVault, canonical_or_normalized};
+use crate::vault_registry::{
+    HeldVault, MoveUnderWay, Purpose, RemovedVault, canonical_or_normalized,
+};
+use crate::vault_runtime_state::VaultRuntimeStateStore;
 
 /// The removed Vaults, for the admins.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -104,9 +107,11 @@ fn folder_not_moved(vault_id: VaultId, error: &std::io::Error) -> VaultOperation
     )
 }
 
-/// End what a server that stopped in the middle of a gift left half done: the
-/// Vault goes back to where it was, or, when it has its new owner already, only
-/// the old folder still has to go. Before the first Vault runs.
+/// End what a server left half done that stopped while the folder of a Vault
+/// moved. In the middle of a gift the Vault goes back to where it was, or, when
+/// it has its new owner already, only the old folder still has to go. In the
+/// middle of a changed Git address [`end_set_aside`] says what happens. Before
+/// the first Vault runs.
 pub(crate) fn settle_stopped_moves(registry: &VaultRegistryStore, people: &PeopleAccess) {
     let moves = match registry.moves_under_way() {
         Ok(moves) => moves,
@@ -117,14 +122,28 @@ pub(crate) fn settle_stopped_moves(registry: &VaultRegistryStore, people: &Peopl
     };
     for (vault_id, under_way) in moves {
         let route = &under_way.route;
-        let owner = people.owner_of(vault_id);
-        let given = under_way.given || owner.is_some_and(|owner| owner.id == under_way.new_owner);
-        let settled = if given {
-            route.clear_up().map_err(|error| error.to_string())
-        } else if people.is_damaged() {
-            Err("the people files don't say who owns it".to_string())
-        } else {
-            back_from_a_stopped_move(registry, vault_id, &under_way)
+        let settled = match &under_way.purpose {
+            Purpose::SetAside { saved, .. } => {
+                // It belongs to the address the Vault had before (#802), until
+                // the first start that gets here.
+                if !saved && is_change_on_file(registry, vault_id, &under_way) == Ok(true) {
+                    forget_last_sync(registry, vault_id);
+                }
+                end_set_aside(registry, vault_id, &under_way)
+            }
+            Purpose::Gift { given: true, .. } => {
+                route.clear_up().map_err(|error| error.to_string())
+            }
+            Purpose::Gift { new_owner, .. } => {
+                let owner = people.owner_of(vault_id);
+                if owner.is_some_and(|owner| owner.id == *new_owner) {
+                    end_a_made_gift(registry, vault_id, &under_way, new_owner)
+                } else if people.is_damaged() {
+                    Err("the people files don't say who owns it".to_string())
+                } else {
+                    back_from_a_stopped_move(registry, people, vault_id, &under_way)
+                }
+            }
         };
         let settled = settled.and_then(|()| {
             let forgotten = registry.forget_move(vault_id);
@@ -145,8 +164,66 @@ pub(crate) fn settle_stopped_moves(registry: &VaultRegistryStore, people: &Peopl
     }
 }
 
+/// The Vault has its new owner. That is written down first: when the old folder
+/// cannot go yet, everybody who reads it later has to know, whoever owns the
+/// Vault by then.
+fn end_a_made_gift(
+    registry: &VaultRegistryStore,
+    vault_id: VaultId,
+    under_way: &MoveUnderWay,
+    new_owner: &str,
+) -> Result<(), String> {
+    let given = MoveUnderWay {
+        purpose: Purpose::Gift {
+            new_owner: new_owner.to_string(),
+            given: true,
+        },
+        ..under_way.clone()
+    };
+    registry
+        .note_move(vault_id, given)
+        .map_err(|error| error.to_string())?;
+    under_way
+        .route
+        .clear_up()
+        .map_err(|error| error.to_string())
+}
+
+fn forget_last_sync(registry: &VaultRegistryStore, vault_id: VaultId) {
+    let remembered = VaultRuntimeStateStore::beside_registry(registry.path());
+    if let Err(error) = remembered.forget(vault_id) {
+        warn!(%vault_id, %error, "Could not forget the last sync of a Vault");
+    }
+}
+
+/// The Vault stays in the folder it was given along `route`. A clone that
+/// Hatchdoor made is still one there.
+fn keep_as_own_clone(
+    registry: &VaultRegistryStore,
+    people: &PeopleAccess,
+    vault_id: VaultId,
+    under_way: &MoveUnderWay,
+) -> Result<(), String> {
+    let MoveUnderWay { source, route, .. } = under_way;
+    let was_managed = matches!(source, VaultSource::ManagedGit { .. });
+    let was_its_own = people
+        .cloned_into(vault_id)
+        .is_some_and(|clone| clone == canonical_or_normalized(&route.from));
+    if !was_managed && !was_its_own {
+        return Ok(());
+    }
+    people
+        .note_clone_moved(vault_id, canonical_or_normalized(&route.to))
+        .map_err(|refused| refused.told().message)?;
+    if was_managed {
+        crate::git::managed_checkout::forget_receipt(state_directory_of(registry), vault_id);
+    }
+    Ok(())
+}
+
 fn back_from_a_stopped_move(
     registry: &VaultRegistryStore,
+    people: &PeopleAccess,
     vault_id: VaultId,
     under_way: &MoveUnderWay,
 ) -> Result<(), String> {
@@ -174,7 +251,7 @@ fn back_from_a_stopped_move(
                 original = ?route.found().ok().filter(|original| *original != route.to),
                 "A Vault keeps the folder it was moving to, because its notes changed there"
             );
-            return Ok(());
+            return keep_as_own_clone(registry, people, vault_id, under_way);
         }
         if let Some(copy) = route.go_back().map_err(words)? {
             warn!(
@@ -199,6 +276,9 @@ fn back_from_a_stopped_move(
                 }
                 .take_back();
             }
+        }
+        if kept {
+            keep_as_own_clone(registry, people, vault_id, under_way)?;
         }
     }
     let Some(held) = registry.hold(vault_id) else {
@@ -418,15 +498,19 @@ impl VaultCollectionManagement<'_> {
         let vault_id = gift.vault_id;
         let registry = &self.state.vault_registry;
         let source = gift.before.source();
-        self.clear_an_earlier_move(gift).await;
+        self.clear_an_earlier_move(gift)
+            .await
+            .map_err(|error| folder_not_moved(vault_id, &error))?;
         let route = Route::new(&gift.folder.path, &gift.place)
             .map_err(|error| folder_not_moved(vault_id, &error))?;
         let mut under_way = MoveUnderWay {
             source: source.clone(),
             enabled: gift.before.enabled(),
             route,
-            new_owner: gift.to.clone(),
-            given: false,
+            purpose: Purpose::Gift {
+                new_owner: gift.to.clone(),
+                given: false,
+            },
         };
         registry
             .note_move(vault_id, under_way.clone())
@@ -459,7 +543,10 @@ impl VaultCollectionManagement<'_> {
         let original = moved.as_ref().and_then(Moved::original);
         // Written down before the original goes: from here on a start of the
         // server never brings it back, whoever owns the Vault by then.
-        under_way.given = true;
+        under_way.purpose = Purpose::Gift {
+            new_owner: gift.to.clone(),
+            given: true,
+        };
         let finished = match (registry.note_move(vault_id, under_way), moved) {
             (Err(error), _) => {
                 // What is on file would take the Vault back.
@@ -533,25 +620,31 @@ impl VaultCollectionManagement<'_> {
     }
 
     /// Delete what an earlier gift of this Vault left behind, of which only this
-    /// one record is kept.
-    async fn clear_an_earlier_move(&self, gift: &Gift) {
+    /// one record is kept. An error when a clone that was set aside still has to
+    /// go back.
+    async fn clear_an_earlier_move(&self, gift: &Gift) -> std::io::Result<()> {
         let vault_id = gift.vault_id;
         let moves = self.state.vault_registry.moves_under_way();
         let Some(earlier) = moves.ok().and_then(|mut moves| moves.remove(&vault_id)) else {
-            return;
+            return Ok(());
+        };
+        let Purpose::Gift { given, .. } = earlier.purpose else {
+            let listed = gift.before.source().clone();
+            let clear = move || clear_earlier(vault_id, &earlier, &listed);
+            return off_the_async_threads(clear).await;
         };
         let route = earlier.route.clone();
-        if !earlier.given
+        if !given
             && gift
                 .folder
                 .path
                 .starts_with(canonical_or_normalized(&route.to))
         {
             // Somebody chose to go on with the copy.
-            return;
+            return Ok(());
         }
         let cleared = off_the_async_threads(move || {
-            if earlier.given {
+            if given {
                 earlier.route.clear_up()
             } else {
                 earlier.route.go_back().map(drop)
@@ -560,6 +653,7 @@ impl VaultCollectionManagement<'_> {
         if let Err(error) = cleared.await {
             error!(%vault_id, ?route, %error, "Could not clear up an earlier move of a Vault");
         }
+        Ok(())
     }
 
     fn forget_move(&self, vault_id: VaultId) {
@@ -676,15 +770,21 @@ impl VaultCollectionManagement<'_> {
                 vault_id,
             )
         };
-        // What a gift left behind of it goes too, while there is a record of
-        // where that is.
+        // What an earlier move left behind of it goes too, while there is a
+        // record of where that is.
         let moves = registry.moves_under_way().unwrap_or_default();
-        if let Some(earlier) = moves.get(&vault_id).filter(|earlier| earlier.given) {
-            let route = earlier.route.clone();
-            off_the_async_threads(move || route.clear_up())
-                .await
-                .map_err(not_deleted)?;
-            self.forget_move(vault_id);
+        if let Some(earlier) = moves.get(&vault_id).cloned() {
+            let registry = registry.clone();
+            let cleared = off_the_async_threads(move || match earlier.purpose {
+                Purpose::Gift { given: false, .. } => Ok(false),
+                Purpose::Gift { given: true, .. } => earlier.route.clear_up().map(|()| true),
+                Purpose::SetAside { .. } => end_set_aside(&registry, vault_id, &earlier)
+                    .map(|()| true)
+                    .map_err(std::io::Error::other),
+            });
+            if cleared.await.map_err(not_deleted)? {
+                self.forget_move(vault_id);
+            }
         }
         let managed = matches!(definition.source(), VaultSource::ManagedGit { .. });
         if folder.path.exists() || !managed {

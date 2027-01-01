@@ -533,7 +533,7 @@ In demo mode the block answers the visitor's question instead. `mutate`, `pull`,
 
 `path` and `repository_path` are an admin's. An owner who is not one gets their Vault's `source` without them, and leaves them out of an edit, which then keeps the folder. Naming a folder is refused with `403 vault_folder_needs_admin`, whether or not it exists.
 
-`EditVaultRequest` is the same shape, plus `vault_id` in the path and `confirm_identity_change: bool`. It replaces the whole definition: `name` and `source` are required on every edit, and omitting `exclude_patterns`, `archive_folder`, or `commit_identity` clears the stored value rather than preserving it. The one exception is `https_credentials`, which takes an explicit `{"action": "keep"}` / `{"action": "remove"}` / `{"action": "replace", "username": "...", "token": "..."}` so an edit never has to resend a secret to keep it. An identity change on a Vault that Hatchdoor downloaded, a `managed_git` one or one with `downloaded: true`, sets the old checkout aside first and reports it in the reply's optional `retired_checkout` (`archive`, `committed`, `unpushed_commits`); when the old checkout's notes cannot be committed, or that checkout no longer matches what Hatchdoor cloned, the edit is refused with `409 checkout_set_aside_failed` and nothing changes. Once saved, the Vault clones the new source as soon as it is enabled again. See [[How to set up a Git-backed Vault#Editing an existing Vault's Git settings]].
+`EditVaultRequest` is the same shape, plus `vault_id` in the path and `confirm_identity_change: bool`. It replaces the whole definition: `name` and `source` are required on every edit, and omitting `exclude_patterns`, `archive_folder`, or `commit_identity` clears the stored value rather than preserving it. The one exception is `https_credentials`, which takes an explicit `{"action": "keep"}` / `{"action": "remove"}` / `{"action": "replace", "username": "...", "token": "..."}` so an edit never has to resend a secret to keep it. An identity change on a Vault that Hatchdoor downloaded, a `managed_git` one or one with `downloaded: true`, sets the old checkout aside first and reports it in the reply's optional `retired_checkout` (`archive`, `committed`, `unpushed_commits`); when the old checkout's notes cannot be committed, that checkout no longer matches what Hatchdoor cloned, or an earlier move of it has not ended yet, the edit is refused with `409 checkout_set_aside_failed` and nothing changes. Once saved, the Vault clones the new source as soon as it is enabled again. See [[How to set up a Git-backed Vault#Editing an existing Vault's Git settings]].
 
 These refuse a Vault that needs a home folder:
 
@@ -560,7 +560,7 @@ Beside the codes above, these refuse, and leave the Vault and its owner as they 
 | `409` | `vault_folder_unavailable` | The folder is not there. |
 | `409` | `vault_folder_holds_another` | Another Vault, or a removed one, is inside the folder, so it would go along. Or the folder is inside that of another Vault. |
 | `409` | `vault_is_part_of_a_repository` | The Vault is one part of a larger Git repository that Hatchdoor did not clone. |
-| `500` | `vault_folder_not_moved` | The disk refused. `message` says why. |
+| `500` | `vault_folder_not_moved` | The disk refused, or an earlier move of this folder has not ended yet. `message` says why. |
 
 ### Removed Vaults
 
@@ -573,7 +573,7 @@ For admins. A Vault that was removed is kept here until its files are deleted, i
 | POST | `/api/v1/removed-vaults/{vault_id}/delete-files` | Delete its folder and everything in it, for good. Body: `{"proof"?}`, which works as it does [[#Your own sign-in\|for your own sign-in]]. `204`. Another removed Vault on the same folder goes with it. |
 | DELETE | `/api/v1/removed-vaults/{vault_id}` | Take it off this list, with the settings kept for it, once its folder is gone from the server. `204`. While the folder is there it is refused with `409 vault_folder_is_there`. |
 
-A deletion is refused with `vault_folder_unavailable`, `vault_folder_holds_another`, `vault_is_part_of_a_repository` and `vault_folder_on_the_move` as above. `500 vault_files_not_deleted` means that the disk refused part of it: the Vault stays in the list, so it can be tried again.
+A deletion is refused with `vault_folder_unavailable`, `vault_folder_holds_another`, `vault_is_part_of_a_repository` and `vault_folder_on_the_move` as above. `500 vault_files_not_deleted` means that the disk refused part of it, or that an earlier move of its folder could not be ended first: the Vault stays in the list, so it can be tried again.
 
 ## Folders under the Vault mount
 

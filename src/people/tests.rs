@@ -1485,6 +1485,7 @@ mod service_sign_out;
 mod service_without_a_password;
 mod sign_in_service;
 pub(super) mod stand_in_service;
+mod stopped_moves;
 mod token_from_2x;
 mod update_from_2x;
 mod vault_access;

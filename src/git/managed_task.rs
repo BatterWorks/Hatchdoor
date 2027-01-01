@@ -16,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use tracing::warn;
 
+use crate::folder_move::Route;
 use crate::vault_registry::{HttpsCredentials, VaultGitMode, VaultId};
 use crate::vault_runtime_state::{GitTurnOutcome, GitTurnRecord, VaultRuntimeStateStore};
 use crate::vault_work::{
@@ -25,8 +26,8 @@ use crate::vault_work::{
 use super::home_clone::{self, FirstDownload};
 use super::managed_checkout::{
     ManagedCheckoutError, ManagedCheckoutLease, ManagedCheckoutRequest, ManagedHttpsCredentials,
-    acquire_or_reuse, restore_set_aside_checkout, restore_set_aside_repository,
-    reuse_existing_checkout, reuse_recorded_checkout, set_aside_checkout, set_aside_repository,
+    acquire_or_reuse, put_back_repository, reuse_existing_checkout, reuse_recorded_checkout,
+    set_aside_checkout, set_aside_repository,
 };
 use super::managed_sync::{
     ManagedSyncConfig, ManagedSyncError, ManagedSyncMode, ManagedSyncOutcome, RecoveryPublication,
@@ -265,12 +266,17 @@ pub struct RetiredCheckout {
 /// The Vault must be disabled, so no turn or write is using the checkout;
 /// the lease taken here refuses with `managed_git_checkout_busy` otherwise.
 /// Blocking: Git and filesystem work.
+///
+/// `note` is told the way the checkout goes before it moves. From then on the
+/// caller ends the move, also after an error: with [`Route::clear_up`] once the
+/// change is saved, and with [`put_clone_back`] when it is not.
 pub fn retire_managed_checkout(
     state_directory: &Path,
     vault_id: VaultId,
     mode: VaultGitMode,
     author_name: &str,
     author_email: &str,
+    note: impl FnOnce(&Route) -> std::io::Result<()>,
 ) -> Result<Option<RetiredCheckout>, VaultWorkError> {
     let lease = ManagedCheckoutLease::acquire(state_directory.to_path_buf(), vault_id)
         .map_err(classify_checkout_error)?;
@@ -294,7 +300,7 @@ pub fn retire_managed_checkout(
         };
         kept = commit_before_retiring(&sync_config, mode, checkout.vault_folder_missing)?;
     }
-    let archive = set_aside_checkout(&lease).map_err(classify_checkout_error)?;
+    let archive = set_aside_checkout(&lease, note).map_err(classify_checkout_error)?;
     Ok(archive.map(|archive| kept.in_archive(archive, state_directory)))
 }
 
@@ -349,12 +355,15 @@ fn commit_before_retiring(
 pub struct HomeClone<'a> {
     pub repository: &'a Path,
     pub vault_subdirectory: Option<&'a Path>,
+    /// Where in the next clone in its place the Vault is.
+    pub next_subdirectory: Option<&'a Path>,
 }
 
 /// [`retire_managed_checkout`] for a clone in a home folder, whose place then
 /// waits for the download of another remote. `mode` is the one it had, and
 /// `None` when it had no remote. One that was never downloaded holds nothing
-/// to keep.
+/// to keep, and `note` is told so with `false`: then only where the route comes
+/// from means anything.
 pub fn retire_home_clone(
     state_directory: &Path,
     vault_id: VaultId,
@@ -362,7 +371,7 @@ pub fn retire_home_clone(
     mode: Option<VaultGitMode>,
     author_name: &str,
     author_email: &str,
-    next_subdirectory: Option<&Path>,
+    note: impl FnOnce(&Route, bool) -> std::io::Result<()>,
 ) -> Result<Option<RetiredCheckout>, VaultWorkError> {
     let failed = |error: std::io::Error| {
         classify_checkout_error(ManagedCheckoutError::SetAsideFailed(error.to_string()))
@@ -371,9 +380,12 @@ pub fn retire_home_clone(
     let lease = ManagedCheckoutLease::acquire(state_directory.to_path_buf(), vault_id)
         .map_err(classify_checkout_error)?;
     let mut retired = None;
-    if home_clone::is_to_download(repository) {
+    if home_clone::is_to_download(repository) || !repository.exists() {
+        Route::new(repository, repository)
+            .and_then(|route| note(&route, false))
+            .map_err(failed)?;
         home_clone::discard(repository, clone.vault_subdirectory).map_err(failed)?;
-    } else if repository.exists() {
+    } else {
         let mode = mode.unwrap_or(VaultGitMode::PullOnly);
         let vault_path = clone.vault_subdirectory.map_or_else(
             || repository.to_path_buf(),
@@ -404,67 +416,72 @@ pub fn retire_home_clone(
             vault_path: vault_path.clone(),
         };
         let kept = commit_before_retiring(&checkout, mode, !vault_path.is_dir())?;
-        let archive = set_aside_repository(&lease, repository).map_err(classify_checkout_error)?;
+        let archive = set_aside_repository(&lease, repository, |route| note(route, true))
+            .map_err(classify_checkout_error)?;
         retired = archive.map(|archive| kept.in_archive(archive, state_directory));
     }
-    let ready = (|| {
-        if !repository.exists() {
-            std::fs::create_dir(repository)?;
-        }
-        home_clone::prepare(repository, next_subdirectory)
-    })();
-    // Putting a clone back takes it again.
-    drop(lease);
-    if let Err(error) = ready {
-        if let Some(retired) = &retired {
-            restore_home_clone(state_directory, vault_id, clone, next_subdirectory, retired)?;
-        }
-        return Err(failed(error));
+    if !repository.exists() {
+        std::fs::create_dir(repository).map_err(failed)?;
     }
+    home_clone::prepare(repository, clone.next_subdirectory).map_err(failed)?;
     Ok(retired)
 }
 
-/// Undo [`retire_home_clone`] for a change that was then not saved.
-pub fn restore_home_clone(
+/// Undo [`retire_managed_checkout`], or [`retire_home_clone`] for the clone
+/// `home`, for a change that was then not saved (#639), wherever it stopped.
+/// The Vault keeps syncing its old remote with every commit it had. The commit
+/// made while setting the clone aside stays; it is the Vault's own work, and
+/// the next sync pushes it. `route` and `downloaded` are what `note` was told.
+pub fn put_clone_back(
     state_directory: &Path,
     vault_id: VaultId,
-    clone: &HomeClone<'_>,
-    next_subdirectory: Option<&Path>,
-    retired: &RetiredCheckout,
+    route: &Route,
+    downloaded: bool,
+    home: Option<&HomeClone<'_>>,
 ) -> Result<(), VaultWorkError> {
-    let failed =
-        |error: String| classify_checkout_error(ManagedCheckoutError::SetAsideFailed(error));
-    home_clone::discard(clone.repository, next_subdirectory)
-        .and_then(|()| match std::fs::remove_dir(clone.repository) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            done => done,
-        })
-        .map_err(|error| failed(error.to_string()))?;
     let lease = ManagedCheckoutLease::acquire(state_directory.to_path_buf(), vault_id)
         .map_err(classify_checkout_error)?;
-    let state = state_directory
-        .canonicalize()
-        .map_err(|error| failed(error.to_string()))?;
-    restore_set_aside_repository(&lease, &state.join(&retired.archive), clone.repository)
-        .map_err(classify_checkout_error)
+    let put_back = || -> std::io::Result<()> {
+        let Some(home) = home else {
+            return put_back_repository(&lease, route);
+        };
+        if !downloaded {
+            return wait_for_the_old_remote(route, home);
+        }
+        // What the next clone was to go into.
+        if route.found()? != home.repository {
+            home_clone::discard(home.repository, home.next_subdirectory)?;
+        }
+        put_back_repository(&lease, route)
+    };
+    put_back().map_err(|error| {
+        classify_checkout_error(ManagedCheckoutError::SetAsideFailed(format!(
+            "put the clone back: {error}"
+        )))
+    })
 }
 
-/// Undo [`retire_managed_checkout`] for an identity change that was then not
-/// saved (#639): move the checkout back from `archive` (relative to the state
-/// directory, as reported), so the Vault keeps syncing its old remote with
-/// every commit it had. The commit made while setting it aside stays; it is
-/// the Vault's own work, and the next sync pushes it.
-pub fn restore_retired_checkout(
-    state_directory: &Path,
-    vault_id: VaultId,
-    archive: &Path,
-) -> Result<(), VaultWorkError> {
-    let lease = ManagedCheckoutLease::acquire(state_directory.to_path_buf(), vault_id)
-        .map_err(classify_checkout_error)?;
-    let state = state_directory
-        .canonicalize()
-        .map_err(|_| classify_checkout_error(ManagedCheckoutError::StateDirectoryUnavailable))?;
-    restore_set_aside_checkout(&lease, &state.join(archive)).map_err(classify_checkout_error)
+/// Make the place of a clone that was never downloaded wait for the remote it
+/// had again. One that was downloaded since, or that was not there to begin
+/// with, needs nothing.
+fn wait_for_the_old_remote(route: &Route, home: &HomeClone<'_>) -> std::io::Result<()> {
+    let repository = home.repository;
+    // A start can have left this undone, and the Vault can have run since.
+    if !home_clone::is_to_download(repository) && home_clone::has_a_repository(repository) {
+        return Ok(());
+    }
+    home_clone::discard(repository, home.next_subdirectory)?;
+    if route.is_of_a_folder() {
+        // Not the folder around it, whose disk can be away.
+        if !repository.exists() {
+            std::fs::create_dir(repository)?;
+        }
+        return home_clone::prepare(repository, home.vault_subdirectory);
+    }
+    match std::fs::remove_dir(repository) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// Commits on `branch` that its remote-tracking branch does not have, all of
@@ -2224,6 +2241,7 @@ mod tests {
                     mode,
                     "Hatchdoor",
                     "hatchdoor@example.test",
+                    |_| Ok(()),
                 )
             };
             if mode == VaultGitMode::TwoWay {
@@ -2342,6 +2360,7 @@ mod tests {
             VaultGitMode::TwoWay,
             "Hatchdoor",
             "hatchdoor@example.test",
+            |_| Ok(()),
         )
         .expect("set aside")
         .expect("there was a checkout");
@@ -2416,19 +2435,29 @@ mod tests {
             run_managed_git_turn(&config, &lease, &WriteLedger::new()).expect("first clone");
         }
         std::fs::write(checkout.join("vault/After.md"), "after\n").expect("note");
-        let retired = retire_managed_checkout(
+        let mut way = None;
+        retire_managed_checkout(
             &config.state_directory,
             config.vault_id,
             VaultGitMode::TwoWay,
             "Hatchdoor",
             "hatchdoor@example.test",
+            |route| {
+                assert!(checkout.is_dir(), "noted before it moves");
+                way = Some(route.clone());
+                Ok(())
+            },
         )
         .expect("set aside")
         .expect("there was a checkout");
+        assert!(!checkout.exists());
 
-        restore_retired_checkout(&config.state_directory, config.vault_id, &retired.archive)
+        let way = way.expect("noted");
+        put_clone_back(&config.state_directory, config.vault_id, &way, true, None)
             .expect("put back");
 
+        let archives = checkout.with_file_name("retired-checkouts");
+        assert_eq!(std::fs::read_dir(archives).expect("archives").count(), 0);
         assert!(checkout.join("vault/After.md").is_file());
         let lease = ManagedCheckoutLease::acquire(config.state_directory.clone(), config.vault_id)
             .expect("lease");
@@ -2451,6 +2480,7 @@ mod tests {
                 VaultGitMode::TwoWay,
                 "Hatchdoor",
                 "hatchdoor@example.test",
+                |_| Ok(()),
             )
             .expect("nothing to do"),
             None
@@ -2472,6 +2502,7 @@ mod tests {
             VaultGitMode::TwoWay,
             "Hatchdoor",
             "hatchdoor@example.test",
+            |_| Ok(()),
         )
         .expect_err("the lease is held");
 
@@ -2512,6 +2543,7 @@ mod tests {
             VaultGitMode::TwoWay,
             "Hatchdoor",
             "hatchdoor@example.test",
+            |_| Ok(()),
         )
         .expect_err("the commit is refused");
 
@@ -2548,6 +2580,7 @@ mod tests {
             VaultGitMode::TwoWay,
             "Hatchdoor",
             "hatchdoor@example.test",
+            |_| Ok(()),
         )
         .expect_err("a checkout that does not validate is refused");
 

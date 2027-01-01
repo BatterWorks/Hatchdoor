@@ -2,9 +2,12 @@
 //! admin connects one that is there already (ADR-60 decisions 5 to 7).
 
 use super::*;
+use crate::folder_move::Route;
 use crate::git::{HomeClone, RetiredCheckout, home_clone};
 use crate::home_folders::{self, HomeFolderError};
-use crate::vault_registry::{normalize_structural_source, same_source_identity};
+use crate::vault_registry::{
+    MoveUnderWay, Purpose, normalize_structural_source, same_source_identity,
+};
 
 /// The source a new Vault is listed with, and the folder made for it.
 pub(super) struct Placed {
@@ -36,13 +39,6 @@ impl MadeFolder {
             );
         }
     }
-}
-
-/// How an edit starts a clone in a home folder over.
-pub(super) struct CloneReplaced {
-    pub repository: PathBuf,
-    pub previous_subdirectory: Option<PathBuf>,
-    pub next_subdirectory: Option<PathBuf>,
 }
 
 impl VaultCollectionManagement<'_> {
@@ -258,12 +254,12 @@ impl VaultCollectionManagement<'_> {
 
     /// Whether `next` makes the clone Hatchdoor keeps in `repository` one of
     /// another address, branch or subfolder, so that it has to start over.
-    pub(super) fn clone_replaced(
+    pub(super) fn clone_starts_over(
         &self,
         repository: &Path,
         previous: &VaultSource,
         next: &VaultSource,
-    ) -> Option<CloneReplaced> {
+    ) -> bool {
         let VaultSource::ExistingGit {
             repository_path,
             repository_url: Some(url),
@@ -273,14 +269,13 @@ impl VaultCollectionManagement<'_> {
             ..
         } = next
         else {
-            return None;
+            return false;
         };
         if same_source_identity(previous, next) {
-            return None;
+            return false;
         }
-        let previous_subdirectory = LocalFolders::as_written(previous)
-            .and_then(|on| Some(on.read.strip_prefix(repository).ok()?.to_path_buf()))
-            .filter(|subdirectory| !subdirectory.as_os_str().is_empty());
+        let same_subdirectory =
+            subdirectory_in(repository, previous) == vault_subdirectory.as_deref();
         let same_remote = match previous {
             VaultSource::ExistingGit {
                 repository_url: Some(before),
@@ -290,34 +285,28 @@ impl VaultCollectionManagement<'_> {
             } => before == url && branch_before == branch,
             _ => home_clone::is_of(repository, url, branch.as_deref()),
         };
-        if repository_path != repository
-            || (same_remote && previous_subdirectory == *vault_subdirectory)
-        {
-            return None;
-        }
-        Some(CloneReplaced {
-            repository: repository.to_path_buf(),
-            previous_subdirectory,
-            next_subdirectory: vault_subdirectory.clone(),
-        })
+        repository_path == repository && !(same_remote && same_subdirectory)
     }
 
-    /// Set that clone aside and leave an empty place for the next one.
+    /// Set that clone aside and leave an empty place for the next one. Once
+    /// `noted` holds something, [`end_set_aside`] has to follow, whatever this
+    /// or the save came to.
     pub(super) fn retire_home_clone(
         &self,
         vault_id: VaultId,
-        replaced: &CloneReplaced,
+        repository: &Path,
         pending: &PendingEdit<'_>,
+        noted: &mut Option<MoveUnderWay>,
     ) -> Result<Option<RetiredCheckout>, VaultOperationError> {
         let (author_name, author_email) = self.commits_as(pending);
         crate::git::retire_home_clone(
             &self.managed_state_directory(),
             vault_id,
-            &replaced.previous(),
+            &home_clone_at(repository, pending.previous, pending.next),
             pending.previous.git_mode(),
             &author_name,
             &author_email,
-            replaced.next_subdirectory.as_deref(),
+            |route, downloaded| self.note_set_aside(vault_id, pending, route, downloaded, noted),
         )
         .map_err(|error| {
             let folder = self.source_folder(vault_id, pending.previous);
@@ -333,48 +322,241 @@ impl VaultCollectionManagement<'_> {
         })
     }
 
-    /// The edit was not saved after [`Self::retire_home_clone`].
-    pub(super) fn restore_home_clone(
+    /// Write down that an edit is about to move the clone of a Vault.
+    pub(super) fn note_set_aside(
         &self,
         vault_id: VaultId,
-        replaced: &CloneReplaced,
-        retired: Option<&RetiredCheckout>,
-    ) {
-        let next = replaced.next_subdirectory.as_deref();
-        let restored = match retired {
-            Some(retired) => crate::git::restore_home_clone(
-                &self.managed_state_directory(),
-                vault_id,
-                &replaced.previous(),
-                next,
-                retired,
-            )
-            .map_err(|error| error.message().to_string()),
-            // It was still to be downloaded.
-            None => home_clone::discard(&replaced.repository, next)
-                .and_then(|()| {
-                    let before = replaced.previous_subdirectory.as_deref();
-                    home_clone::prepare(&replaced.repository, before)
-                })
-                .map_err(|error| error.to_string()),
+        pending: &PendingEdit<'_>,
+        route: &Route,
+        downloaded: bool,
+        noted: &mut Option<MoveUnderWay>,
+    ) -> std::io::Result<()> {
+        // The caller may be somebody who is not told where the state folder is.
+        let unusable = |error: VaultRegistryError| {
+            error!(%vault_id, %error, "Could not note that the clone of a Vault moves");
+            std::io::Error::other("Hatchdoor could not note the move. Its log says why.")
         };
-        if let Err(error) = restored {
+        let moves = self
+            .state
+            .vault_registry
+            .moves_under_way()
+            .map_err(unusable)?;
+        if let Some(earlier) = moves.get(&vault_id) {
+            clear_earlier(vault_id, earlier, pending.previous)?;
+        }
+        let under_way = MoveUnderWay {
+            source: pending.previous.clone(),
+            // Only a Vault that is off becomes one of another repository.
+            enabled: false,
+            route: route.clone(),
+            purpose: Purpose::SetAside {
+                next: pending.next.clone(),
+                downloaded,
+                saved: false,
+            },
+        };
+        *noted = Some(under_way.clone());
+        pending.note_move(vault_id, under_way).map_err(unusable)
+    }
+
+    /// Before an edit gives a Vault another source. A clone that an earlier one
+    /// set aside, and that still has to go back, is found by the source it had:
+    /// that one has to stay on the list until then.
+    pub(super) fn end_earlier_set_aside(
+        &self,
+        vault_id: VaultId,
+        pending: &PendingEdit<'_>,
+    ) -> Result<(), VaultOperationError> {
+        // One that cannot be read is in the log since the start.
+        let moves = self.state.vault_registry.moves_under_way();
+        let Some(earlier) = moves.unwrap_or_default().remove(&vault_id) else {
+            return Ok(());
+        };
+        if matches!(earlier.purpose, Purpose::Gift { .. }) {
+            return Ok(());
+        }
+        clear_earlier(vault_id, &earlier, pending.previous).map_err(|error| {
+            VaultOperationError::new(
+                "checkout_set_aside_failed",
+                format!("Nothing changed. {error}"),
+                Some(vault_id),
+                false,
+            )
+        })
+    }
+
+    /// End what [`Self::note_set_aside`] wrote down. What cannot be ended stays
+    /// on file, and the next start tries again.
+    pub(super) fn end_noted(&self, vault_id: VaultId, noted: &MoveUnderWay) {
+        let registry = &self.state.vault_registry;
+        let ended = end_set_aside(registry, vault_id, noted).and_then(|_| {
+            registry
+                .forget_move_along(vault_id, &noted.route)
+                .map_err(|error| error.to_string())
+        });
+        if let Err(error) = ended {
             error!(
                 %vault_id,
-                archive = ?retired.map(|retired| retired.archive.display().to_string()),
+                from = %noted.route.from.display(),
+                to = %noted.route.to.display(),
                 %error,
-                "could not put a set-aside clone back after a failed save"
+                "Could not end the move of a set-aside clone. The next start tries again"
             );
         }
     }
 }
 
-impl CloneReplaced {
-    fn previous(&self) -> HomeClone<'_> {
-        HomeClone {
-            repository: &self.repository,
-            vault_subdirectory: self.previous_subdirectory.as_deref(),
+/// Whether the change a clone was set aside for was saved, for a Vault that is
+/// `listed` like this. Another edit can have followed it, so this asks whether
+/// the old source is gone. No edit takes that away before the change has ended
+/// ([`VaultCollectionManagement::end_earlier_set_aside`]).
+fn is_change_saved(under_way: &MoveUnderWay, listed: &VaultSource) -> bool {
+    matches!(under_way.purpose, Purpose::SetAside { saved: true, .. })
+        || !same_source_identity(&under_way.source, listed)
+}
+
+/// [`is_change_saved`] as the list and the removed Vaults say now.
+pub(super) fn is_change_on_file(
+    registry: &VaultRegistryStore,
+    vault_id: VaultId,
+    under_way: &MoveUnderWay,
+) -> Result<bool, String> {
+    let VaultRegistryState::Ready(listed) = registry.load().map_err(|error| error.to_string())?
+    else {
+        return Err("the list of Vaults can't be read".to_string());
+    };
+    if let Some(listed) = listed.definition(vault_id) {
+        return Ok(is_change_saved(under_way, listed.source()));
+    }
+    let removed = registry.removed().map_err(|error| error.to_string())?;
+    Ok(removed
+        .iter()
+        .map(|removed| &removed.definition)
+        .any(|removed| {
+            removed.vault_id() == vault_id && is_change_saved(under_way, removed.source())
+        }))
+}
+
+/// Delete what an earlier move of a Vault left behind, of which only one record
+/// is kept. An error when that one still has to go back: nothing else moves
+/// then, or the record of where the notes are would be lost.
+pub(super) fn clear_earlier(
+    vault_id: VaultId,
+    earlier: &MoveUnderWay,
+    listed: &VaultSource,
+) -> std::io::Result<()> {
+    let is_done = match earlier.purpose {
+        Purpose::Gift { given, .. } => given,
+        Purpose::SetAside { .. } => is_change_saved(earlier, listed),
+    };
+    if !is_done {
+        return Err(std::io::Error::other(
+            "An earlier move of its folder has not ended yet. Restart Hatchdoor, and look in its log if this stays so.",
+        ));
+    }
+    // What cannot be deleted must not keep the Vault from ever moving again.
+    if let Err(error) = earlier.route.clear_up() {
+        error!(%vault_id, route = ?earlier.route, %error, "Could not clear up an earlier move of a Vault");
+    }
+    Ok(())
+}
+
+/// End the setting aside of a clone, wherever it stopped. When the list no longer
+/// has the old source, the change stands and the old clone stays in its archive.
+/// Otherwise the clone goes back to its place.
+pub(super) fn end_set_aside(
+    registry: &VaultRegistryStore,
+    vault_id: VaultId,
+    under_way: &MoveUnderWay,
+) -> Result<(), String> {
+    let MoveUnderWay {
+        source,
+        route,
+        purpose:
+            Purpose::SetAside {
+                next,
+                downloaded,
+                saved,
+            },
+        ..
+    } = under_way
+    else {
+        return Err("it is no clone that was set aside".to_string());
+    };
+    let words = |error: std::io::Error| error.to_string();
+    if is_change_on_file(registry, vault_id, under_way)? {
+        let cleared = route.clear_up().map_err(words);
+        // A later edit can give the Vault its old source again.
+        if cleared.is_err() && !saved {
+            let under_way = MoveUnderWay {
+                purpose: Purpose::SetAside {
+                    next: next.clone(),
+                    downloaded: *downloaded,
+                    saved: true,
+                },
+                ..under_way.clone()
+            };
+            registry
+                .note_move(vault_id, under_way)
+                .map_err(|error| error.to_string())?;
         }
+        return cleared;
+    }
+    let home = match source {
+        VaultSource::ManagedGit { .. } => None,
+        _ => Some(home_clone_at(&route.from, source, next)),
+    };
+    // A place for the next clone is made only once the old one has left it.
+    // That is written down before the place goes, for a stop after it.
+    let mut known = None;
+    if home.is_some() && *downloaded && home_clone::is_to_download(&route.from) {
+        known = route.of_what_left().map_err(words)?;
+    }
+    if let Some(route) = &known {
+        let under_way = MoveUnderWay {
+            route: route.clone(),
+            ..under_way.clone()
+        };
+        registry
+            .note_move(vault_id, under_way)
+            .map_err(|error| error.to_string())?;
+    }
+    crate::git::put_clone_back(
+        state_directory_of(registry),
+        vault_id,
+        known.as_ref().unwrap_or(route),
+        *downloaded,
+        home.as_ref(),
+    )
+    .map_err(|error| error.message().to_string())
+}
+
+/// The clone in `repository`, for a Vault that goes from `previous` to `next`.
+fn home_clone_at<'a>(
+    repository: &'a Path,
+    previous: &'a VaultSource,
+    next: &'a VaultSource,
+) -> HomeClone<'a> {
+    HomeClone {
+        repository,
+        vault_subdirectory: subdirectory_in(repository, previous),
+        next_subdirectory: subdirectory_in(repository, next),
+    }
+}
+
+/// The folder inside `repository` that `source` has its notes in.
+fn subdirectory_in<'a>(repository: &Path, source: &'a VaultSource) -> Option<&'a Path> {
+    match source {
+        VaultSource::Local { path } => path
+            .strip_prefix(repository)
+            .ok()
+            .filter(|subdirectory| !subdirectory.as_os_str().is_empty()),
+        VaultSource::ExistingGit {
+            vault_subdirectory, ..
+        }
+        | VaultSource::ManagedGit {
+            vault_subdirectory, ..
+        } => vault_subdirectory.as_deref(),
     }
 }
 

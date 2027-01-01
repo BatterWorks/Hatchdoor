@@ -1306,9 +1306,12 @@ is never a removed one, so a stop in between costs nothing. `vaults.json` stays 
 reads it. `hold` keeps one Vault still while its folder moves or goes: until the
 `HeldVault` is dropped, every other change to that Vault is refused, and only `settle`
 changes it. `with_folder` keeps a folder from every other Vault as long. `take_off` undoes an
-`add` whose Vault got no owner. `moving.rs` notes a Vault on its way to somebody else in
-`vaults-on-the-move.json`, a private file that is there until the old folder is gone (`note_move`,
-`forget_move`, `moves_under_way`), for the next start of a server that stopped halfway.
+`add` whose Vault got no owner. `moving.rs` notes a Vault whose folder moves in
+`vaults-on-the-move.json`, a private file that is there until the move has ended (`note_move`,
+`forget_move`, `forget_move_along`, `moves_under_way`), for the next start of a server that
+stopped halfway. Its `Purpose` says why: a gift to somebody else, or a clone set aside for
+another Git address (#1073), noted through `PendingEdit::note_move` while the edit has the
+write lock. A Vault has one such record at a time.
 
 **Coordination paths:** `src/lib.rs` exports the boundary; `src/server.rs` and
 `src/app_state.rs` construct and retain it; `/data/state` deployment
@@ -1367,7 +1370,8 @@ once, where the file is read.
 Vault's record once per activation and writes one after every
 interval-arming turn), the runtime composition root, which resolves the store
 beside the registry, and Vault collection management, for `format_timestamp`
-alone. No HTTP, MCP, or frontend consumer reads this file directly — a status
+and, at the start of the server, to `forget` the turn of a Vault whose change of address a stop
+cut off (#1073). No HTTP, MCP, or frontend consumer reads this file directly: a status
 read renders the scheduler's in-memory clock instead.
 
 **Invariants:** this file records disposable operational state, never
@@ -1556,6 +1560,7 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/tests/service_without_a_password.rs`
 - `src/people/tests/sign_in_service.rs`
 - `src/people/tests/stand_in_service.rs`
+- `src/people/tests/stopped_moves.rs`
 - `src/people/tests/update_from_2x.rs` (with the records 2.5.0, 2.8.0 and 2.12.0 left on disk, in a folder beside it)
 - `src/people/tests/wrong_guesses.rs`
 - `src/people/tests/token_from_2x.rs`
@@ -2246,10 +2251,14 @@ whether a folder is the people folder, holds it or is a home folder, which no Va
 `MovedFolder`. Between two mounts it copies to `.hatchdoor-copying-<random>`, reads the copy
 back, compares, and gives it its name. The caller then calls `let_go`, which refuses when the
 original changed since and puts it aside as `.hatchdoor-moved-<random>`, and ends with
-`finish`, which removes that, or `undo`. A `Route` can be written down first, and knows the
-folder by its inode: `go_back`, `is_copy_changed` and `clear_up` settle a move for a server
-that stopped in it, and delete no copy that differs from the original. `delete_folder`
-deletes one. Both take
+`finish`, which removes that, or `undo`. A `Route` can be written down first: `go_back`,
+`is_copy_changed` and `clear_up` settle a move for a server that stopped in it, and delete
+no copy that differs from the original. It knows the folder by when what is directly in it
+last changed (ctime), which a rename leaves alone and a copy cannot have, or, for an empty
+folder, by its own mtime. The inode comes after that: mergerfs and others give a renamed
+folder a new one, and whatever stands in the old place the old one (#1073). When neither place is known to be the folder, `found` is an error
+that names both, and nothing is deleted. `of_what_left` is for a caller that knows the folder
+moved, as from an empty clone in its old place, and the record then says so. `delete_folder` deletes one. Both take
 `keep_empty`, for a Vault that is the mount itself.
 
 **Consumers:** People and access (`homes.rs`), Vault collection management
@@ -3448,9 +3457,15 @@ by hand (#802). Once an identity change, or a change of Git mode that the
 remembered turn does not survive (`git_status_outlives_edit`, #968), is saved, the Vault's remembered
 Git turn is forgotten (`ManagedGitScheduler::forget_persisted_state`), so resuming the
 Vault clones at once and shows `pending` rather than the old remote's status;
-a refused or failed save keeps it. When the registry save itself fails
-after the checkout moved, `git::restore_retired_checkout` puts it back; a
-failure to do so is logged with the archive's place. Every set-aside is
+a refused or failed save keeps it. The move is noted in the registry before
+it starts (`note_set_aside`). Right after the save, or the failure of it,
+`end_set_aside` reads the list: once the old source is gone from it the old clone stays
+in its archive, and otherwise `git::put_clone_back` puts it back. A start of
+the server calls the same function for a move that a stop cut off, and
+forgets the remembered Git turn when the change stands (#1073). What cannot be
+ended is logged with both folders, stays noted for the next start, and holds
+back every other change of source, a gift and the deletion of the files: the
+old source has to stay on the list until the clone is back. Every set-aside is
 logged too, so the report survives a response that is lost. The response's optional
 `retired_checkout` (`RetiredCheckoutReport`: the archive path relative to the
 state directory, whether notes were committed, and the commits the old
@@ -3502,7 +3517,9 @@ out the path, and an edit of theirs that sends one is refused.
 admin after proof. `removed_vaults`, `bring_back` and `give_away` have an MCP tool for an admin
 key (#1043); the other two refuse an agent. `edit`, `set_enabled` and `publish_recovery` leave an
 entry in the activity record when they changed something. `settle_stopped_moves` ends at the start of the
-server what `give_away` left half done when it stopped. A move or
+server what `give_away`, or an edit that sets a clone aside, left half done when it stopped.
+A clone that Hatchdoor made and that keeps its new folder after a stopped gift is noted there
+as such (`PeopleAccess::note_clone_moved`, #1073). A move or
 a deletion holds the Vault in the registry, takes it out of the running collection, moves
 or deletes, and changes the record last. It runs in a task of its own, so a caller that
 goes away leaves no folder between two places. What cannot be moved whole is refused for
@@ -3520,15 +3537,16 @@ extractors and decoding the HTTP response body. No wire shape changed.
 
 **Consumed dependencies:** `VaultRegistryStore::{load, add, edit_prepared,
 enable, disable, disconnect, remove, removed, bring_back, forget_removed, take_off, hold,
-settle, note_move, forget_move, moves_under_way}`,
+settle, note_move, forget_move, forget_move_along, moves_under_way}`, `PendingEdit::note_move`,
 `home_folders`, `folder_move`, `git::home_clone`, `git::{retire_managed_checkout,
-restore_retired_checkout, retire_home_clone, restore_home_clone}` and
+retire_home_clone, put_clone_back}` and
 `git::config::{author_defaults, resolve_commit_identity}`, `VaultCollectionRuntime::{snapshot,
 reconcile_and_reconstruct_and_wait_for_mutation_boundary, runtime,
 notify_definition_changed, notify_access_changed, changed_since,
 subscribe_revisions}`, `PeopleAccess` and `VaultAccess`,
 `ManagedGitScheduler::{sync_now, retry_now, polling_clock}`,
-`vault_runtime_state::format_timestamp`, `VaultWorkCoordinator::request`,
+`vault_runtime_state::{format_timestamp, VaultRuntimeStateStore}` (the store only at the start of
+the server, #1073), `VaultWorkCoordinator::request`,
 `vault::{vault_link_style, count_link_forms}`, `VaultControlBlock::{vault_path,
 authoritative_catalog}` for the link style, `vault_registry::canonical_or_normalized`
 for the mount rule, and `AppState`'s composed handles including `demo_mode` and
@@ -4197,9 +4215,11 @@ change outside the folder (#898). Nothing deletes from `retired-checkouts/`, and
 `discard_interrupted_acquisition` never touches it. It returns
 `RetiredCheckout`, or `None` when no checkout exists yet. A move that fails is
 the non-retryable `ManagedCheckoutError::SetAsideFailed`
-(`managed_git_set_aside_failed`). `restore_retired_checkout` and
-`restore_set_aside_checkout` move a set-aside checkout back for an edit whose
-save failed, refusing rather than overwrite a checkout that appeared since.
+(`managed_git_set_aside_failed`). Its `note` argument is told the `Route`
+before anything moves, and the caller ends the move: `Route::clear_up` once the
+edit is saved, or `put_clone_back`, which starts from wherever the move
+stopped and refuses rather than overwrite a checkout that appeared since
+(#1073).
 `config::author_defaults` reads the instance-wide commit identity from a
 settings snapshot for the executor's turns and for this.
 
@@ -4722,11 +4742,12 @@ list as an existing checkout from the moment it is asked for. `prepare` makes an
 repository there with the mark `hatchdoor-to-download` in its `.git`, and the first Git
 turn downloads into it, goes on where an interrupted download stopped, and takes the mark
 away. Every turn after that is an existing checkout's. `discard` takes away only what
-`prepare` and `download` put there. A Vault's subfolder that is a symbolic link, or goes
+`prepare` and `download` put there. `prepare` writes the mark first and `discard` removes it
+last, so that what a stop leaves is never taken for a repository of somebody's own. A Vault's subfolder that is a symbolic link, or goes
 through one, is refused before a file is written, and a later commit that makes it one is
-refused before it lands. `vault_runtime.rs` asks `is_to_download`. `retire_home_clone` and `restore_home_clone` do for it
-what their managed counterparts do for a changed Git address: the old clone goes to the
-same `retired-checkouts/` folder in the state folder.
+refused before it lands. `vault_runtime.rs` asks `is_to_download`. `retire_home_clone` and `put_clone_back` do for it
+what they and `retire_managed_checkout` do for a managed checkout whose Git address
+changes: the old clone goes to the same `retired-checkouts/` folder in the state folder.
 
 **Validation:** `cargo test git`, `cargo test managed_checkout`, and affected
 adapter/server tests. Managed graph changes additionally run `cargo test
