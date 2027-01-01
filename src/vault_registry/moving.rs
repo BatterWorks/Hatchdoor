@@ -1,7 +1,7 @@
-//! Vaults whose folder is on its way to somebody else's home folder (ADR-60
-//! decision 8). It is written down beside the list before the first change,
-//! so that a server that stops halfway knows at its next start what it was
-//! doing.
+//! Vaults whose folder is on its way somewhere else: to somebody else's home
+//! folder (ADR-60 decision 8), or out of the way of a clone of another Git
+//! address. It is written down beside the list before the first change, so
+//! that a server that stops halfway knows at its next start what it was doing.
 
 use super::*;
 use crate::folder_move::Route;
@@ -16,20 +16,48 @@ struct StoredMoves {
     vaults: BTreeMap<VaultId, MoveUnderWay>,
 }
 
-/// Where a Vault was, how it was listed there, and where and to whom it goes.
+/// Where a Vault was, how it was listed there, and where and why it goes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct MoveUnderWay {
     pub source: VaultSource,
     pub enabled: bool,
     pub route: Route,
-    pub new_owner: String,
-    /// The Vault has its new owner, and all that is left is the old folder.
-    pub given: bool,
+    pub purpose: Purpose,
+}
+
+/// Why a folder moves, which says how a move that stopped ends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub(crate) enum Purpose {
+    Gift {
+        new_owner: String,
+        /// The Vault has its new owner, and all that is left is the old
+        /// folder.
+        given: bool,
+    },
+    /// The clone makes room for one of another address, branch or subfolder.
+    SetAside {
+        /// What the list says of the Vault once the change is saved.
+        next: VaultSource,
+        /// There was a clone to move. One that still waited for its first
+        /// download is not kept.
+        downloaded: bool,
+    },
 }
 
 impl VaultRegistryStore {
     pub(crate) fn note_move(
+        &self,
+        vault_id: VaultId,
+        under_way: MoveUnderWay,
+    ) -> Result<(), VaultRegistryError> {
+        let _guard = self.lock_moves()?;
+        self.note_move_unlocked(vault_id, under_way)
+    }
+
+    /// For whoever has the write lock.
+    pub(super) fn note_move_unlocked(
         &self,
         vault_id: VaultId,
         under_way: MoveUnderWay,
@@ -40,9 +68,34 @@ impl VaultRegistryStore {
     }
 
     pub(crate) fn forget_move(&self, vault_id: VaultId) -> Result<(), VaultRegistryError> {
+        let _guard = self.lock_moves()?;
         self.change_moves(|vaults| {
             vaults.remove(&vault_id);
         })
+    }
+
+    /// Only when it is still the one along `route`: somebody who does not hold
+    /// the Vault can find another one noted by now.
+    pub(crate) fn forget_move_along(
+        &self,
+        vault_id: VaultId,
+        route: &Route,
+    ) -> Result<(), VaultRegistryError> {
+        let _guard = self.lock_moves()?;
+        self.change_moves(|vaults| {
+            if vaults
+                .get(&vault_id)
+                .is_some_and(|noted| noted.route == *route)
+            {
+                vaults.remove(&vault_id);
+            }
+        })
+    }
+
+    fn lock_moves(&self) -> Result<std::sync::MutexGuard<'_, ()>, VaultRegistryError> {
+        self.write_lock
+            .lock()
+            .map_err(|_| VaultRegistryError::LockPoisoned)
     }
 
     pub(crate) fn moves_under_way(
@@ -77,10 +130,6 @@ impl VaultRegistryStore {
         &self,
         change: impl FnOnce(&mut BTreeMap<VaultId, MoveUnderWay>),
     ) -> Result<(), VaultRegistryError> {
-        let _guard = self
-            .write_lock
-            .lock()
-            .map_err(|_| VaultRegistryError::LockPoisoned)?;
         let mut vaults = self.moves_under_way()?;
         change(&mut vaults);
         let path = self.moving_path();

@@ -85,6 +85,7 @@
 - Hatchdoor refuses to start a public demo with agent access on only while no demo person is picked, where it always refused. It also refuses when the files that hold the people of the server are damaged or missing, or when nobody has the name in `HATCHDOOR_DEMO_PERSON`. The addresses of the sign-in page and of setup, invite and reset links lead to the front page of a demo.When a search or a note fails there, visitors no longer read the reason, which could name a folder of the server or the address of an external search model. [#1052]
 
 ### Fixed
+- A server that is killed while the folder of a Vault moves loses nothing at its next start. When a Git address was being changed, the old clone goes back to its place with its unsent commits, or stays whole in `retired-checkouts` when the new address was already saved. Before, such a Vault could point at a folder that was no longer there, or download its old address again. A stopped gift is also settled on storage such as mergerfs, which gives a renamed folder another number, and a clone that stays in the new folder after one can still be given another Git address. [#1073]
 - Text you typed on while another note had its address no longer waits for your next keystroke. When an earlier save was still unanswered, the page called that text saved, although only the copy in your browser had it. It now stays unsaved, and is sent by itself once the note has its address back. The same goes for text that was still waiting when you opened Source and left it again. In Source, the message that there is no note at this address, or a different one, goes away when the note turns out to be there. [#1071]
 
 [#1034]: https://github.com/BatterWorks/Hatchdoor/issues/1034
@@ -110,6 +111,7 @@
 [#1054]: https://github.com/BatterWorks/Hatchdoor/issues/1054
 [#1062]: https://github.com/BatterWorks/Hatchdoor/issues/1062
 [#1071]: https://github.com/BatterWorks/Hatchdoor/issues/1071
+[#1073]: https://github.com/BatterWorks/Hatchdoor/issues/1073
 
 ## v2.12.1 - 2026-12-30
 

@@ -52,8 +52,8 @@ use crate::people::{
 use crate::vault::{LinkPathForm, LinkStyle};
 use crate::vault_error::VaultOperationError;
 use crate::vault_registry::{
-    DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS, HttpsCredentials, NewVaultDefinition, PendingEdit,
-    PreparedEditError, VaultCommitIdentity, VaultDefinition, VaultDefinitionEdit,
+    DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS, HttpsCredentials, MoveUnderWay, NewVaultDefinition,
+    PendingEdit, PreparedEditError, VaultCommitIdentity, VaultDefinition, VaultDefinitionEdit,
     VaultDefinitionError, VaultGitMode, VaultId, VaultRegistryError, VaultRegistryRecovery,
     VaultRegistryRecoveryKind, VaultRegistrySnapshot, VaultRegistryState, VaultRegistryStore,
     VaultSource, normalize_structural_source, same_source_identity,
@@ -1136,7 +1136,7 @@ impl<'a> VaultCollectionManagement<'a> {
         }
         let replaced = own_clone
             .as_deref()
-            .and_then(|clone| self.clone_replaced(clone, current.source(), &source));
+            .filter(|clone| self.clone_starts_over(clone, current.source(), &source));
 
         let edit = VaultDefinitionEdit {
             name: request.name,
@@ -1153,7 +1153,7 @@ impl<'a> VaultCollectionManagement<'a> {
             self.wait_until_still(vault_id).await;
         }
         let mut retired = None;
-        let mut set_aside = false;
+        let mut noted = None;
         let mut forgets_last_sync = false;
         let prepare = |pending: PendingEdit<'_>| {
             // The wait above can outlast a key or a role.
@@ -1163,10 +1163,9 @@ impl<'a> VaultCollectionManagement<'a> {
                 ensure_no_other_repository(pending.previous)?;
             }
             retired = match &replaced {
-                Some(replaced) => self.retire_home_clone(vault_id, replaced, &pending)?,
-                None => self.retire_managed_checkout(vault_id, &pending)?,
+                Some(clone) => self.retire_home_clone(vault_id, clone, &pending, &mut noted)?,
+                None => self.retire_managed_checkout(vault_id, &pending, &mut noted)?,
             };
-            set_aside = true;
             forgets_last_sync = pending.identity_changed
                 || !git_status_outlives_edit(
                     pending.previous,
@@ -1182,24 +1181,16 @@ impl<'a> VaultCollectionManagement<'a> {
         } else {
             registry.edit_prepared(revision, vault_id, edit, prepare)
         };
+        // Saved or not: the list on disk says which of the two clones stays.
+        if let Some(noted) = &noted {
+            self.end_noted(vault_id, noted);
+        }
         let snapshot = saved.map_err(|error| {
             if let Some(made) = &made {
                 made.take_back();
             }
             match error {
-                PreparedEditError::Registry(error) => {
-                    // The save failed after the checkout was set aside: put it
-                    // back, so the Vault keeps the checkout of the remote its
-                    // definition still names.
-                    match (&replaced, &retired) {
-                        (Some(replaced), _) if set_aside => {
-                            self.restore_home_clone(vault_id, replaced, retired.as_ref());
-                        }
-                        (None, Some(retired)) => self.restore_retired_checkout(vault_id, retired),
-                        _ => {}
-                    }
-                    refused(error)
-                }
+                PreparedEditError::Registry(error) => refused(error),
                 PreparedEditError::Prepare(error) => error,
             }
         })?;
@@ -1303,7 +1294,8 @@ impl<'a> VaultCollectionManagement<'a> {
     /// turn clones the new identity instead of failing validation against
     /// the old checkout forever. Runs before the edit is saved: when the old
     /// checkout's notes cannot be committed, the edit is refused and the
-    /// checkout stays where it is.
+    /// checkout stays where it is. `noted` is as on
+    /// [`Self::retire_home_clone`].
     ///
     /// This also covers a change away from managed Git: a later change back
     /// would otherwise find a checkout of whatever remote it last named.
@@ -1311,6 +1303,7 @@ impl<'a> VaultCollectionManagement<'a> {
         &self,
         vault_id: VaultId,
         pending: &PendingEdit<'_>,
+        noted: &mut Option<MoveUnderWay>,
     ) -> Result<Option<crate::git::RetiredCheckout>, VaultOperationError> {
         let VaultSource::ManagedGit { mode, .. } = pending.previous else {
             return Ok(None);
@@ -1326,6 +1319,7 @@ impl<'a> VaultCollectionManagement<'a> {
             *mode,
             &author_name,
             &author_email,
+            |route| self.note_set_aside(vault_id, pending, route, true, noted),
         )
         .map_err(|error| {
             let message = if error.code() == "managed_git_validation_failed" {
@@ -1402,26 +1396,6 @@ impl<'a> VaultCollectionManagement<'a> {
             .resolved_against(Some(current))
             .ok_or_else(|| no_folder_named(Some(vault_id)))?;
         Ok(Placed { source, made: None })
-    }
-
-    /// Move a checkout [`Self::retire_managed_checkout`] set aside back, for
-    /// an edit whose save then failed. A failure is logged with the archive's
-    /// place: the checkout is still whole there, and the next turn clones
-    /// afresh.
-    fn restore_retired_checkout(&self, vault_id: VaultId, retired: &crate::git::RetiredCheckout) {
-        match crate::git::restore_retired_checkout(
-            &self.managed_state_directory(),
-            vault_id,
-            &retired.archive,
-        ) {
-            Ok(()) => info!(%vault_id, "put a set-aside checkout back after a failed save"),
-            Err(error) => error!(
-                %vault_id,
-                archive = %retired.archive.display(),
-                error = %error.message(),
-                "could not put a set-aside checkout back after a failed save; it stays in its archive"
-            ),
-        }
     }
 
     /// The instance state directory: the folder holding the registry file,
@@ -3045,6 +3019,83 @@ mod tests {
             VaultSource::ManagedGit { repository_url, .. }
                 if repository_url == "https://example.test/owner/new.git"
         ));
+    }
+
+    /// As after a kill in the middle of a changed address, for a clone in the
+    /// state folder.
+    #[tokio::test]
+    async fn a_managed_identity_change_the_server_stopped_in_ends_at_the_next_start() {
+        for is_saved in [false, true] {
+            let (state, _worker, _directory) = test_state();
+            let (vault_id, checkout) =
+                disabled_vault_with_checkout(&state, "https://example.test/owner/old.git", None)
+                    .await;
+            std::fs::write(checkout.join("After.md"), "after\n").expect("note in no commit");
+            let registry = &state.vault_registry;
+            let receipt = checkout.with_file_name(".hatchdoor-managed-checkout.json");
+            let source = ready_snapshot(&state)
+                .definition(vault_id)
+                .expect("definition")
+                .source()
+                .clone();
+            let next = two_way_source("https://example.test/owner/new.git", None);
+            let mut way = None;
+            crate::git::retire_managed_checkout(
+                registry.path().parent().expect("state directory"),
+                vault_id,
+                VaultGitMode::PullOnly,
+                "Test",
+                "test@example.test",
+                |route| {
+                    way = Some(route.clone());
+                    let under_way = MoveUnderWay {
+                        source,
+                        enabled: false,
+                        route: route.clone(),
+                        purpose: crate::vault_registry::Purpose::SetAside {
+                            next: next.clone(),
+                            downloaded: true,
+                        },
+                    };
+                    registry
+                        .note_move(vault_id, under_way)
+                        .map_err(std::io::Error::other)
+                },
+            )
+            .expect("set aside")
+            .expect("a checkout");
+            let way = way.expect("noted");
+            assert!(!checkout.exists() && !receipt.exists());
+            if is_saved {
+                let held = registry.hold(vault_id).expect("held");
+                registry.settle(&held, next, false).expect("saved");
+            }
+
+            settle_stopped_moves(registry, &state.people);
+
+            assert!(registry.moves_under_way().expect("moves").is_empty());
+            let (whole, gone) = if is_saved {
+                (&way.to, &checkout)
+            } else {
+                (&checkout, &way.to)
+            };
+            assert!(whole.join("After.md").is_file());
+            let repository = git2::Repository::open(whole).expect("repository");
+            assert_eq!(
+                repository
+                    .head()
+                    .expect("head")
+                    .peel_to_commit()
+                    .expect("commit")
+                    .message(),
+                Ok("first")
+            );
+            assert!(!gone.exists());
+            assert_eq!(receipt.exists(), !is_saved);
+            let archives = checkout.with_file_name("retired-checkouts");
+            let kept = std::fs::read_dir(archives).expect("archives").count();
+            assert_eq!(kept, usize::from(is_saved));
+        }
     }
 
     /// #639: when the old checkout's notes cannot be committed, the edit is

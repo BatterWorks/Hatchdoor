@@ -294,21 +294,29 @@ pub(crate) fn forget_receipt(state_directory: &Path, vault_id: VaultId) {
 
 /// Move this Vault's checkout and its receipt into a new, timestamped folder
 /// under `retired-checkouts/`, so the next Git turn clones afresh (#639).
-/// Returns that folder, or `None` when there was no checkout to move.
+/// Returns that folder, or `None` when there was no checkout to move. `note`
+/// and what follows on it are as on [`set_aside_repository`].
 ///
-/// Moves, never copies or deletes: every file the checkout held, committed
-/// or not, is still there afterwards. The caller holds the Vault's lease, so
-/// no Git turn can be using the checkout meanwhile.
-pub fn set_aside_checkout(
+/// Every file the checkout held, committed or not, is still there afterwards.
+/// The caller holds the Vault's lease, so no Git turn can be using the
+/// checkout meanwhile.
+pub(super) fn set_aside_checkout(
     lease: &ManagedCheckoutLease,
+    note: impl FnOnce(&Route) -> std::io::Result<()>,
 ) -> Result<Option<PathBuf>, ManagedCheckoutError> {
-    set_aside_repository(lease, &lease.vault_directory.join("repository"))
+    set_aside_repository(lease, &lease.vault_directory.join("repository"), note)
 }
 
 /// The same for the clone at `repository`, which can be in a home folder.
+///
+/// `note` is told the way the folder goes before anything changes. Once it is,
+/// [`Route::clear_up`] ends the move when the change around it is saved: the
+/// original of a clone that had to be copied stays until then. After an error,
+/// or when the change is not saved, [`put_back_repository`] does.
 pub(super) fn set_aside_repository(
     lease: &ManagedCheckoutLease,
     repository: &Path,
+    note: impl FnOnce(&Route) -> std::io::Result<()>,
 ) -> Result<Option<PathBuf>, ManagedCheckoutError> {
     let set_aside_failed = |stage: &str, error: std::io::Error| {
         ManagedCheckoutError::SetAsideFailed(format!("{stage}: {error}"))
@@ -323,102 +331,71 @@ pub(super) fn set_aside_repository(
         &lease.vault_directory.join(RETIRED_DIRECTORY),
     )?;
     let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
-    let mut archive = None;
-    for attempt in 1..=100 {
-        let name = if attempt == 1 {
-            stamp.clone()
-        } else {
-            format!("{stamp}-{attempt}")
-        };
-        let candidate = retired.join(name);
-        match fs::create_dir(&candidate) {
-            Ok(()) => {
-                archive = Some(candidate);
-                break;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(set_aside_failed("create the archive folder", error)),
-        }
-    }
-    let archive = archive.ok_or_else(|| {
-        ManagedCheckoutError::SetAsideFailed("no free archive folder name".to_string())
-    })?;
-    move_whole(repository, &archive.join("repository")).map_err(|error| {
-        let _ = fs::remove_dir(&archive);
-        set_aside_failed("move the checkout", error)
-    })?;
+    // The lease keeps everybody else from taking it meanwhile.
+    let archive = (1..=100)
+        .map(|attempt| match attempt {
+            1 => retired.join(&stamp),
+            _ => retired.join(format!("{stamp}-{attempt}")),
+        })
+        .find(|candidate| fs::symlink_metadata(candidate).is_err())
+        .ok_or_else(|| {
+            ManagedCheckoutError::SetAsideFailed("no free archive folder name".to_string())
+        })?;
+    let route = Route::new(repository, &archive.join("repository"))
+        .map_err(|error| set_aside_failed("look at the checkout", error))?;
+    note(&route).map_err(|error| set_aside_failed("write down the move", error))?;
+    fs::create_dir(&archive)
+        .map_err(|error| set_aside_failed("create the archive folder", error))?;
+    move_out_of_the_way(route).map_err(|error| set_aside_failed("move the checkout", error))?;
     // The receipt describes the checkout just moved, so it goes with it. A
     // receipt left behind is harmless: with no checkout beside it, the next
     // turn clones and writes a new one. So a failure here is logged rather
     // than reported, once the checkout itself has moved.
-    match fs::rename(
-        lease.vault_directory.join(RECEIPT_FILE),
-        archive.join(RECEIPT_FILE),
-    ) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            tracing::warn!(%error, "could not move a set-aside checkout's receipt with it");
-        }
-    }
+    move_receipt(&lease.vault_directory, &archive);
     Ok(Some(archive))
 }
 
-/// Move a checkout, or leave it where it is. When there is an error it did not
-/// move; what a copy left behind is only logged.
-fn move_whole(from: &Path, to: &Path) -> std::io::Result<()> {
-    let mut moved = move_folder(Route::new(from, to)?, false)?;
-    if let Err(error) = moved.let_go() {
-        if let Err(second) = moved.undo() {
-            tracing::warn!(folder = %to.display(), error = %second, "could not remove a copy");
-        }
-        return Err(error);
-    }
-    if let Err(error) = moved.finish() {
-        tracing::warn!(
-            folder = %from.display(),
-            %error,
-            "could not delete all of a checkout that was copied elsewhere"
-        );
+fn move_out_of_the_way(route: Route) -> std::io::Result<()> {
+    let from = route.from.clone();
+    let mut moved = move_folder(route, false)?;
+    moved.let_go()?;
+    // Emptied now, it would be gone from its place before the change is saved.
+    if moved.original() == Some(&from) {
+        return Err(std::io::Error::other(format!(
+            "'{}' can't be renamed: it is a mount, or the folder around it is closed to Hatchdoor",
+            from.display()
+        )));
     }
     Ok(())
 }
 
-/// Put a checkout [`set_aside_checkout`] moved back where it was, for an
-/// identity change that was then not saved (#639). Refuses rather than
-/// overwrite a checkout that appeared meanwhile; the archive then stays as
-/// it is, which loses nothing.
-pub fn restore_set_aside_checkout(
-    lease: &ManagedCheckoutLease,
-    archive: &Path,
-) -> Result<(), ManagedCheckoutError> {
-    let repository = lease.vault_directory.join("repository");
-    restore_set_aside_repository(lease, archive, &repository)
+fn move_receipt(from: &Path, to: &Path) {
+    if let Err(error) = fs::rename(from.join(RECEIPT_FILE), to.join(RECEIPT_FILE))
+        // A clone in a home folder has none.
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, "could not move the receipt of a checkout with it");
+    }
 }
 
-/// The same for a clone [`set_aside_repository`] moved from `repository`.
-pub(super) fn restore_set_aside_repository(
+/// Put back what [`set_aside_repository`] moved along `route`, wherever it
+/// stopped (#639). A clone that appeared in its place meanwhile is an error,
+/// and both stay.
+pub(super) fn put_back_repository(
     lease: &ManagedCheckoutLease,
-    archive: &Path,
-    repository: &Path,
-) -> Result<(), ManagedCheckoutError> {
-    if fs::symlink_metadata(repository).is_ok() {
-        return Err(ManagedCheckoutError::SetAsideFailed(
-            "a checkout already exists where the old one would go back".to_string(),
-        ));
+    route: &Route,
+) -> std::io::Result<()> {
+    if let Some(copy) = route.go_back()? {
+        tracing::warn!(
+            folder = %copy.display(),
+            "A copy of a set-aside clone was not deleted, because it is not the same as the clone"
+        );
     }
-    move_whole(&archive.join("repository"), repository).map_err(|error| {
-        ManagedCheckoutError::SetAsideFailed(format!("move the checkout back: {error}"))
-    })?;
-    // A clone in a home folder has none.
-    if let Err(error) = fs::rename(
-        archive.join(RECEIPT_FILE),
-        lease.vault_directory.join(RECEIPT_FILE),
-    ) && error.kind() != std::io::ErrorKind::NotFound
-    {
-        tracing::warn!(%error, "could not move a restored checkout's receipt back with it");
+    if let Some(archive) = route.to.parent() {
+        move_receipt(archive, &lease.vault_directory);
+        // One that holds something stays.
+        let _ = fs::remove_dir(archive);
     }
-    let _ = fs::remove_dir(archive);
     Ok(())
 }
 

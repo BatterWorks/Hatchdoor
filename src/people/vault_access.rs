@@ -442,6 +442,19 @@ impl PeopleAccess {
         .await
     }
 
+    /// [`Self::note_clone`] at the start of the server, for a clone that a
+    /// stopped move left in another folder. Nobody asks for it.
+    pub(crate) fn note_clone_moved(
+        &self,
+        vault_id: VaultId,
+        cloned_into: PathBuf,
+    ) -> Result<(), Refused> {
+        self.change(Unsaved::Undone, |records| {
+            records.vault_mut(vault_id).cloned_into = Some(cloned_into);
+            Ok(Vec::new())
+        })
+    }
+
     /// The folder Hatchdoor cloned a repository into for this Vault.
     pub fn cloned_into(&self, vault_id: VaultId) -> Option<PathBuf> {
         let on_file = self.on_file();

@@ -181,8 +181,10 @@ async fn an_admin_deletes_the_files_of_a_removed_vault_after_proving_it_is_them(
                 source: crate::vault_registry::VaultSource::Local { path: was },
                 enabled: true,
                 route,
-                new_owner: String::new(),
-                given: true,
+                purpose: crate::vault_registry::Purpose::Gift {
+                    new_owner: String::new(),
+                    given: true,
+                },
             },
         )
         .expect("noted");
@@ -489,6 +491,8 @@ enum StoppedAt {
     /// And somebody edited the Vault before it could be settled.
     Edited,
     FolderMoved,
+    /// On a filesystem that gives a renamed folder another number.
+    FolderRenumbered,
     /// And ben, who had written in it, was removed later.
     Given,
 }
@@ -496,11 +500,12 @@ enum StoppedAt {
 #[tokio::test]
 async fn a_gift_the_server_stopped_in_is_settled_at_the_next_start() {
     use crate::folder_move::Route;
-    use crate::vault_registry::{MoveUnderWay, VaultRegistryStore, VaultSource};
+    use crate::vault_registry::{MoveUnderWay, Purpose, VaultRegistryStore, VaultSource};
     for stopped_at in [
         StoppedAt::Copying,
         StoppedAt::Edited,
         StoppedAt::FolderMoved,
+        StoppedAt::FolderRenumbered,
         StoppedAt::Given,
     ] {
         let data = with_a_people_folder();
@@ -534,7 +539,8 @@ async fn a_gift_the_server_stopped_in_is_settled_at_the_next_start() {
         let (anns, bens) = (ann.cookies.clone(), ben.cookies.clone());
         drop((admin, ann, ben));
         instance.stop().await;
-        if stopped_at == StoppedAt::FolderMoved {
+        let is_moved = [StoppedAt::FolderMoved, StoppedAt::FolderRenumbered];
+        if is_moved.contains(&stopped_at) {
             std::fs::write(state_file(&data, "vault-access.json"), on_file).expect("access");
         }
         VaultRegistryStore::new(state_file(&data, "vaults.json"))
@@ -550,11 +556,22 @@ async fn a_gift_the_server_stopped_in_is_settled_at_the_next_start() {
                     },
                     enabled: true,
                     route: route.clone(),
-                    new_owner: ben_id,
-                    given: stopped_at == StoppedAt::Given,
+                    purpose: Purpose::Gift {
+                        new_owner: ben_id,
+                        given: stopped_at == StoppedAt::Given,
+                    },
                 },
             )
             .expect("noted");
+        if stopped_at == StoppedAt::FolderRenumbered {
+            let file = state_file(&data, "vaults-on-the-move.json");
+            let noted = std::fs::read(&file).expect("moves");
+            let mut noted: Value = serde_json::from_slice(&noted).expect("json");
+            let number = &mut noted["vaults"][&garden]["route"]["folder"]["inode"];
+            assert!(number.is_u64());
+            *number = json!(1);
+            std::fs::write(&file, noted.to_string()).expect("moves");
+        }
 
         let instance = start(&data, &stopped_clock()).await;
         let (has, has_not) = if stopped_at == StoppedAt::Given {

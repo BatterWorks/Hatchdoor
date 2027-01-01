@@ -279,10 +279,10 @@ pub(super) fn from_git(url: &str) -> Value {
     json!({ "type": "managed_git", "repository_url": url, "mode": "two_way" })
 }
 
-const NOTES: &str = "https://example.invalid/notes.git";
+pub(super) const NOTES: &str = "https://example.invalid/notes.git";
 
 /// What the first turn of the Vault does, from a remote on this disk.
-fn downloaded(folder: &std::path::Path, url: &str) {
+pub(super) fn downloaded(folder: &std::path::Path, url: &str) {
     crate::git::home_clone::download(&crate::git::home_clone::FirstDownload {
         repository: folder,
         repository_url: url,
@@ -534,7 +534,7 @@ async fn an_owner_whose_folder_is_gone_is_not_told_where_it_was() {
 
 /// Add a Vault from Git for this browser, download it from a remote on this
 /// disk, and turn it off. Its page address and its folder.
-async fn a_downloaded_one(data: &TempDir, ann: &mut Browser) -> (String, Value) {
+pub(super) async fn a_downloaded_one(data: &TempDir, ann: &mut Browser) -> (String, Value) {
     let sent = adding(data, "Notes", from_git(NOTES));
     let answer = ann.ask("POST", "/api/v1/vaults", Some(sent)).await;
     let notes = body(answer).await["vault"].clone();

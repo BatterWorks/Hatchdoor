@@ -560,7 +560,7 @@ Beside the codes above, these refuse, and leave the Vault and its owner as they 
 | `409` | `vault_folder_unavailable` | The folder is not there. |
 | `409` | `vault_folder_holds_another` | Another Vault, or a removed one, is inside the folder, so it would go along. Or the folder is inside that of another Vault. |
 | `409` | `vault_is_part_of_a_repository` | The Vault is one part of a larger Git repository that Hatchdoor did not clone. |
-| `500` | `vault_folder_not_moved` | The disk refused. `message` says why. |
+| `500` | `vault_folder_not_moved` | The disk refused, or an earlier move of this folder has not ended yet. `message` says why. |
 
 ### Removed Vaults
 

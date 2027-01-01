@@ -29,8 +29,12 @@ const TO_DOWNLOAD: &str = "hatchdoor-to-download";
 /// Vault's subfolder is made in it too, since the Vault list takes no Vault
 /// whose folder is not there.
 pub fn prepare(repository: &Path, vault_subdirectory: Option<&Path>) -> io::Result<()> {
-    let made = git2::Repository::init(repository).map_err(io::Error::other)?;
-    fs::write(made.path().join(TO_DOWNLOAD), b"")?;
+    // The mark comes first, so that a stop never leaves a repository here that
+    // looks like somebody's own.
+    let git = repository.join(".git");
+    fs::create_dir_all(&git)?;
+    fs::write(git.join(TO_DOWNLOAD), b"")?;
+    git2::Repository::init(repository).map_err(io::Error::other)?;
     match vault_subdirectory {
         Some(subdirectory) => fs::create_dir_all(repository.join(subdirectory)),
         None => Ok(()),
@@ -73,10 +77,28 @@ pub fn give_up_download(repository: &Path) -> io::Result<()> {
 /// Remove what [`prepare`] made in `repository`, and what an unfinished
 /// download added to it. Any other file stays, and so does the folder then.
 pub fn discard(repository: &Path, vault_subdirectory: Option<&Path>) -> io::Result<()> {
+    let git = repository.join(".git");
+    if fs::symlink_metadata(&git).is_ok_and(|about| about.is_symlink()) {
+        return Err(io::Error::other(format!("'{}' is a link", git.display())));
+    }
     if is_to_download(repository) {
         remove_unfinished_files(repository)?;
-        fs::remove_dir_all(repository.join(".git"))?;
+        // The mark goes last, and says nothing of a commit from here on: after
+        // a stop this can begin again.
+        let mark = git.join(TO_DOWNLOAD);
+        fs::write(&mark, b"")?;
+        for entry in fs::read_dir(&git)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                fs::remove_dir_all(entry.path())?;
+            } else if entry.path() != mark {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        fs::remove_file(mark)?;
     }
+    // Nothing but an empty one, which a stop can leave too.
+    let _ = fs::remove_dir(git);
     remove_empty_folders(repository, vault_subdirectory);
     Ok(())
 }
@@ -614,5 +636,32 @@ mod tests {
         })
         .expect("download");
         assert!(folder.join("notes/Plan.md").is_file());
+    }
+
+    /// A stop can come after each thing either of them does.
+    #[test]
+    fn a_half_made_or_half_removed_place_can_still_be_removed() {
+        let root = TempDir::new().expect("folder");
+        let begun = root.path().join("begun");
+        fs::create_dir_all(begun.join(".git")).expect("folder");
+        discard(&begun, None).expect("discard");
+        assert_eq!(fs::read_dir(&begun).expect("folder").count(), 0);
+
+        let folder = placed(&root, None);
+        fs::remove_file(folder.join(".git/HEAD")).expect("half removed");
+        fs::remove_dir_all(folder.join(".git/objects")).expect("half removed");
+        discard(&folder, None).expect("discard");
+        assert_eq!(fs::read_dir(&folder).expect("folder").count(), 0);
+    }
+
+    #[test]
+    fn a_link_to_a_place_still_to_be_downloaded_is_not_followed() {
+        let root = TempDir::new().expect("folder");
+        let folder = placed(&root, None);
+        let other = root.path().join("other");
+        fs::create_dir(&other).expect("folder");
+        std::os::unix::fs::symlink(folder.join(".git"), other.join(".git")).expect("link");
+        discard(&other, None).expect_err("a link");
+        assert!(folder.join(".git/HEAD").is_file());
     }
 }

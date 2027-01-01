@@ -14,6 +14,7 @@ use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -30,9 +31,101 @@ pub struct Route {
     pub copying: PathBuf,
     /// The original of a copy until it is deleted, beside `from`.
     aside: PathBuf,
-    /// The inode of the folder, which tells it from a copy, from an empty mount
-    /// point and from whatever else has its name. `None` when it was not there.
-    folder: Option<u64>,
+    /// What tells the folder from a copy, from an empty mount point and from
+    /// whatever else has its name. `None` when it was not there.
+    folder: Option<Looks>,
+}
+
+/// How to know a folder again after a rename. Its number alone does not do:
+/// some filesystems number a folder by its path, or anew at every start.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Looks {
+    inode: u64,
+    /// When a few of the things directly in it last changed (ctime). A rename
+    /// of the folder leaves those times alone, and nobody can set one, so what
+    /// is in a copy has later ones.
+    inside: Vec<Time>,
+    /// When something was last put in it or taken out (mtime), which is all
+    /// there is to go by when it is empty.
+    changed: Time,
+}
+
+/// In seconds and nanoseconds.
+type Time = (i64, i64);
+
+/// How many times [`Looks`] keeps.
+const LOOKED_AT: usize = 32;
+
+impl Looks {
+    /// An error when `folder` is something else, a link to a folder too.
+    fn of(folder: &Path) -> io::Result<Self> {
+        let about = fs::symlink_metadata(folder)?;
+        if !about.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+        let mut inside = Vec::new();
+        for entry in fs::read_dir(folder)?.take(LOOKED_AT) {
+            let about = entry?.metadata()?;
+            inside.push((about.ctime(), about.ctime_nsec()));
+        }
+        Ok(Self {
+            inode: about.ino(),
+            inside,
+            changed: (about.mtime(), about.mtime_nsec()),
+        })
+    }
+
+    /// A clock that the kernel moves on in steps could give a copy made right
+    /// now the same times.
+    fn wait_until_past(&self) {
+        const STEP: Duration = Duration::from_millis(20);
+        let newest = self.inside.iter().chain([&self.changed]).max();
+        let age = newest.and_then(|(seconds, nanoseconds)| {
+            let since = Duration::new((*seconds).try_into().ok()?, (*nanoseconds).try_into().ok()?);
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH + since)
+                .ok()
+        });
+        if age.is_none_or(|age| age < STEP) {
+            std::thread::sleep(STEP);
+        }
+    }
+
+    /// Whether `folder` has something in it from back then.
+    fn has_what_was_in_it(&self, folder: &Path) -> bool {
+        let Ok(now) = fs::symlink_metadata(folder) else {
+            return false;
+        };
+        if !now.is_dir() {
+            return false;
+        }
+        if self.inside.is_empty() {
+            return is_empty(folder) && (now.mtime(), now.mtime_nsec()) == self.changed;
+        }
+        fs::read_dir(folder).is_ok_and(|entries| {
+            entries
+                .filter_map(|entry| entry.ok()?.metadata().ok())
+                .any(|about| self.inside.contains(&(about.ctime(), about.ctime_nsec())))
+        })
+    }
+
+    /// Whether `folder` has its number, which an empty place on some
+    /// filesystems has as well.
+    fn has_its_number(&self, folder: &Path) -> bool {
+        let emptied = !self.inside.is_empty() && is_empty(folder);
+        !emptied
+            && fs::symlink_metadata(folder)
+                .is_ok_and(|about| about.is_dir() && about.ino() == self.inode)
+    }
+}
+
+fn is_empty(folder: &Path) -> bool {
+    fs::read_dir(folder).is_ok_and(|mut inside| inside.next().is_none())
+}
+
+fn holds_something(folder: &Path) -> bool {
+    fs::read_dir(folder).is_ok_and(|mut inside| inside.next().is_some())
 }
 
 /// A folder that stands in its new place. The caller makes the rest of its
@@ -171,11 +264,11 @@ impl MovedFolder {
                 remove_empty(from)?;
                 rename_to_free_place(to, from)
             }
-            Original::Whole(_) => remove_whole(to),
+            Original::Whole(_) => self.route.remove_copy(),
             Original::Aside => {
                 remove_empty(from)?;
                 rename_to_free_place(aside, from)?;
-                remove_whole(to)
+                self.route.remove_copy()
             }
         }
     }
@@ -183,8 +276,11 @@ impl MovedFolder {
 
 impl Route {
     pub fn new(from: &Path, to: &Path) -> io::Result<Self> {
-        let folder = match fs::symlink_metadata(from) {
-            Ok(about) => Some(about.ino()),
+        let folder = match Looks::of(from) {
+            Ok(looks) => {
+                looks.wait_until_past();
+                Some(looks)
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
         };
@@ -205,36 +301,45 @@ impl Route {
         self.folder.is_some()
     }
 
-    fn is_the_folder(&self, path: &Path) -> bool {
-        self.folder.is_some()
-            && fs::symlink_metadata(path)
-                .is_ok_and(|about| about.is_dir() && Some(about.ino()) == self.folder)
-    }
-
-    /// Some filesystems number a folder by its path, so an empty mount point
-    /// can have the number of the folder that was there.
-    fn is_the_empty_place_of_it(&self) -> bool {
-        let is_empty =
-            |folder: &Path| fs::read_dir(folder).map(|mut inside| inside.next().is_none());
-        is_empty(&self.from).is_ok_and(|empty| empty)
-            && is_empty(&self.to).is_ok_and(|empty| !empty)
-    }
-
-    /// Where the folder itself is, and an error when it is nowhere: its disk
-    /// can be away.
+    /// Where the folder itself is, and an error when that cannot be told: its
+    /// disk can be away.
     pub fn found(&self) -> io::Result<&Path> {
         // Nothing else has that name.
         if self.aside.is_dir() {
             return Ok(&self.aside);
         }
-        // The new place last: a copy on another disk can have the same inode.
-        if self.is_the_folder(&self.from) && !self.is_the_empty_place_of_it() {
-            return Ok(&self.from);
-        }
-        if self.is_the_folder(&self.to) {
-            return Ok(&self.to);
-        }
-        Err(not_there(&self.from))
+        let Some(looks) = &self.folder else {
+            return Err(not_there(&self.from));
+        };
+        // The new place last: a copy on another disk can have the same number.
+        let places = || [&self.from, &self.to].into_iter();
+        let is_its_empty_place =
+            |place: &Path| place == self.from && is_empty(place) && holds_something(&self.to);
+        places()
+            .find(|place| looks.has_what_was_in_it(place))
+            .or_else(|| {
+                places().find(|place| looks.has_its_number(place) && !is_its_empty_place(place))
+            })
+            .map(PathBuf::as_path)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!(
+                        "neither '{}' nor '{}' is known to be the folder that was to move",
+                        self.from.display(),
+                        self.to.display()
+                    ),
+                )
+            })
+    }
+
+    /// Delete the copy at the new place, of which the original was found. It
+    /// gets the name of an unfinished one first, so that what a stop leaves of
+    /// it is never taken for a copy somebody wrote in.
+    fn remove_copy(&self) -> io::Result<()> {
+        remove_whole(&self.copying)?;
+        rename_to_free_place(&self.to, &self.copying)?;
+        remove_whole(&self.copying)
     }
 
     /// Whether what stands at the new place is a copy with something else in it
@@ -260,7 +365,7 @@ impl Route {
         if !same(&self.from, &self.to)? {
             return Ok(Some(&self.to));
         }
-        remove_whole(&self.to)?;
+        self.remove_copy()?;
         Ok(None)
     }
 
@@ -557,6 +662,16 @@ mod tests {
         Route::new(from, to).expect("route")
     }
 
+    /// The same move, of a folder that has the number of `like` by now, or one
+    /// nothing else has.
+    fn numbered(mut way: Route, like: Option<&Path>) -> Route {
+        let looks = way.folder.as_mut().expect("a folder");
+        looks.inode = like.map_or(u64::MAX, |folder| {
+            fs::metadata(folder).expect("folder").ino()
+        });
+        way
+    }
+
     #[test]
     fn a_folder_moves_only_to_a_free_place_and_can_go_back() {
         let root = TempDir::new().expect("folder");
@@ -763,6 +878,50 @@ mod tests {
         fs::create_dir(&from).expect("folder");
         let way = route(&from, &to);
         copy(&from, &to).expect("copied");
+        assert_eq!(way.go_back().expect("back"), None);
+        assert!(from.is_dir() && !to.exists());
+    }
+
+    /// As on a filesystem that numbers a folder by its path, or anew at every
+    /// start.
+    #[test]
+    fn a_folder_with_another_number_is_found_by_what_is_in_it() {
+        let root = TempDir::new().expect("folder");
+        let (from, to) = (root.path().join("garden"), root.path().join("home"));
+        vault(&from);
+        let way = route(&from, &to);
+        let way = numbered(way, None);
+        assert_eq!(way.found().expect("not begun"), from);
+        fs::rename(&from, &to).expect("renamed");
+        assert_eq!(way.found().expect("moved"), to);
+        // Somebody else's folder has the number by now.
+        fs::create_dir(&from).expect("folder");
+        fs::write(from.join("Other.md"), "other").expect("note");
+        let way = numbered(way, Some(&from));
+        assert_eq!(way.found().expect("moved"), to);
+        way.go_back().expect_err("its place is taken");
+        assert!(from.join("Other.md").is_file() && to.join("Home.md").is_file());
+
+        // Neither is it: a copy, and an empty place where a disk was.
+        fs::remove_dir_all(&from).expect("free");
+        fs::rename(&to, &from).expect("back");
+        copy(&from, &to).expect("copied");
+        fs::rename(&from, root.path().join("away")).expect("away");
+        fs::create_dir(&from).expect("the mount point");
+        let way = numbered(way, Some(&from));
+        way.go_back().expect_err("it can't be told");
+        fs::remove_dir_all(&to).expect("its disk is away too");
+        way.go_back().expect_err("it can't be told");
+    }
+
+    #[test]
+    fn an_empty_folder_with_another_number_is_found_too() {
+        let root = TempDir::new().expect("folder");
+        let (from, to) = (root.path().join("garden"), root.path().join("home"));
+        fs::create_dir(&from).expect("folder");
+        let way = route(&from, &to);
+        let way = numbered(way, None);
+        fs::rename(&from, &to).expect("renamed");
         assert_eq!(way.go_back().expect("back"), None);
         assert!(from.is_dir() && !to.exists());
     }
