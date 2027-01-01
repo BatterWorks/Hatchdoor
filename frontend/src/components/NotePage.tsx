@@ -359,14 +359,24 @@ function sameElements(a: Element[], b: Element[]): boolean {
   return a.length === b.length && a.every((element, i) => element === b[i]);
 }
 
-/** What a Save in Source is told when the reason is not in the text: these go
- * once that reason has (#1071), and no other error does. */
+/** What a Save or a Reload in Source is told once saving has ended. These go
+ * when the reason has (#1071), and no other error does. */
 const NO_NOTE_HERE =
   "There is no note at this address any more, so nothing was saved. Your text is still here.";
 const OTHER_NOTE_HERE =
   "This note's address now opens a different note, so nothing was saved.";
+const NO_NOTE_TO_LOAD =
+  "There is no note at this address any more, so there is no latest version to load. Your text is still here.";
+const NOTHING_TO_LOAD =
+  "There is no latest version to load. Your text is still here.";
 const NOTHING_SAVED = "Nothing was saved. Your text is still here.";
-const SAVING_ENDED_ERRORS = [NO_NOTE_HERE, OTHER_NOTE_HERE, NOTHING_SAVED];
+const SAVING_ENDED_ERRORS = [
+  NO_NOTE_HERE,
+  OTHER_NOTE_HERE,
+  NO_NOTE_TO_LOAD,
+  NOTHING_TO_LOAD,
+  NOTHING_SAVED,
+];
 
 export function NotePage({
   onActiveNoteChange,
@@ -521,7 +531,8 @@ export function NotePage({
   const [accessLost, setAccessLost] = useState(false);
   const accessLostRef = useRef(false);
   accessLostRef.current = accessLost;
-  const askedAfterRefusalRef = useRef(false);
+  /** The one look after a refusal, until the next news of the Vaults. */
+  const lookAfterRefusalRef = useRef<symbol | null>(null);
   const unansweredLookRef = useRef(false);
   const [editorError, setEditorError] = useState<string | null>(null);
   const [inlineDirty, setInlineDirty] = useState(false);
@@ -1046,13 +1057,15 @@ export function NotePage({
   );
 
   const clearSavingEndedError = useCallback(() => {
-    if (!accessLostRef.current) {
-      setEditorError((current) =>
-        current !== null && SAVING_ENDED_ERRORS.includes(current)
-          ? null
-          : current,
-      );
-    }
+    // That the note is there says nothing of whether the reader may write.
+    const mayNotWrite = accessLostRef.current;
+    setEditorError((current) =>
+      current !== null &&
+      SAVING_ENDED_ERRORS.includes(current) &&
+      !(mayNotWrite && current === NOTHING_SAVED)
+        ? null
+        : current,
+    );
   }, []);
 
   /** A note read by slug, kept only when it is still the note this page
@@ -1477,15 +1490,21 @@ export function NotePage({
         }
         return;
       }
-      if (askedAfterRefusalRef.current) {
+      if (lookAfterRefusalRef.current) {
         return;
       }
-      askedAfterRefusalRef.current = true;
+      const look = Symbol("look");
+      lookAfterRefusalRef.current = look;
       const now = await getWriteCapabilities(vaultId).then(
         ({ enabled }) => (enabled ? "open" : "access"),
         (error) => (isVaultNotFoundError(error) ? "vault" : "unknown"),
       );
-      if (!onScreenRef.current || noteKey !== currentNoteKeyRef.current) {
+      if (
+        !onScreenRef.current ||
+        noteKey !== currentNoteKeyRef.current ||
+        // Newer news came meanwhile, and the page has acted on that.
+        look !== lookAfterRefusalRef.current
+      ) {
         return;
       }
       if (now === "access" || now === "vault") {
@@ -1590,7 +1609,7 @@ export function NotePage({
     setAskLeaveSource(false);
     setAddressEmpty(false);
     setAccessLost(false);
-    askedAfterRefusalRef.current = false;
+    lookAfterRefusalRef.current = null;
     unansweredLookRef.current = false;
     setEditorError(null);
     setSaving(false);
@@ -1700,7 +1719,7 @@ export function NotePage({
   // may write, and not at every change of the collection meanwhile. Any such
   // news also lets the next refusal, for a Vault that went too, be looked into.
   useEffect(() => {
-    askedAfterRefusalRef.current = false;
+    lookAfterRefusalRef.current = null;
     unansweredLookRef.current = false;
     if (mayWrite) {
       saveWithAccessBack();
@@ -3518,11 +3537,7 @@ export function NotePage({
       if (why) {
         if (reloadKey === currentNoteKeyRef.current) {
           flagSavingEnded(why);
-          setEditorError(
-            why === "note"
-              ? "There is no note at this address any more, so there is no latest version to load. Your text is still here."
-              : "There is no latest version to load. Your text is still here.",
-          );
+          setEditorError(why === "note" ? NO_NOTE_TO_LOAD : NOTHING_TO_LOAD);
         }
         return;
       }

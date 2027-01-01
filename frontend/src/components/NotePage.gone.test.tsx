@@ -62,6 +62,8 @@ function serve() {
     contradictsItself: false,
     /** Awaited before the page is told whether it may write. */
     beforeWord: undefined as Promise<void> | undefined,
+    /** What the page is told, when not what is true by then. */
+    oldWord: undefined as boolean | undefined,
     /** Asking whether the page may write gets no answer. */
     noWord: false,
     /** Saves alone are answered as if the note were gone. */
@@ -101,6 +103,9 @@ function serve() {
       await server.beforeWord;
       if (server.noWord) {
         throw new TypeError("Failed to fetch");
+      }
+      if (server.oldWord !== undefined) {
+        return json({ enabled: server.oldWord });
       }
       if (!server.vaultGone) {
         return json({ enabled: !server.readOnly || server.contradictsItself });
@@ -881,6 +886,73 @@ describe("a note whose Vault goes while it is open (#1039)", () => {
       expect(
         screen.getByText(/Could not reach the Hatchdoor server/),
       ).toBeVisible();
+    });
+
+    it("heeds no answer older than the news it has since had", async () => {
+      const server = serve();
+      const { bump } = open();
+      await typeInSource("Typed in Source.\n");
+      server.vaultGone = true;
+      server.oldWord = false;
+      let tell = () => {};
+      server.beforeWord = new Promise((resolve) => (tell = resolve));
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await screen.findByText(/^Nothing was saved/);
+      await waitFor(() => expect(server.askedToWrite).toBe(1));
+      server.vaultGone = false;
+      bump(2);
+      await waitFor(() =>
+        expect(screen.queryByText(/^Nothing was saved/)).toBeNull(),
+      );
+      await act(async () => tell());
+      await settle();
+      expect(screen.queryByText(/You can only read this Vault now/)).toBeNull();
+    });
+
+    it.each(["slug", "vaultGone"] as const)(
+      "takes the word of a Reload back once there is a version to load (%s)",
+      async (reason) => {
+        const server = serve();
+        const { bump } = open();
+        await typeInSource("Typed in Source.\n");
+        server.hash = "h9";
+        bump(2);
+        const reload = await screen.findByRole("button", { name: /Reload/ });
+        if (reason === "slug") {
+          server.slug = null;
+        } else {
+          server.vaultGone = true;
+        }
+        fireEvent.click(reload);
+        await screen.findByText(/there is no latest version to load/i);
+        server.slug = "plan";
+        server.vaultGone = false;
+        bump(3);
+        await waitFor(() =>
+          expect(
+            screen.queryByText(/there is no latest version to load/i),
+          ).toBeNull(),
+        );
+      },
+    );
+
+    it("takes the word about the note back while nobody can say who may write", async () => {
+      const server = serve();
+      open();
+      await typeInSource("Typed in Source.\n");
+      server.readOnly = true;
+      server.noWord = true;
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await screen.findByText(/^Nothing was saved/);
+      server.readOnly = false;
+      server.goneForSaves = true;
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(server.writes).toBe(1));
+      await settle();
+      await waitFor(() =>
+        expect(screen.queryByText(/no note at this address/)).toBeNull(),
+      );
+      expect(screen.queryByText(/^Nothing was saved/)).toBeNull();
     });
 
     it("says that the note changed, when it is back with other text", async () => {
