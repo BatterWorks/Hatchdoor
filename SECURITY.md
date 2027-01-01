@@ -16,6 +16,12 @@ as sensitive:
 - The web app and the HTTP API need a sign-in, also from the server's own
   computer. The health checks, the startup progress, the manual and the sign-in
   routes themselves are open.
+- Hatchdoor can be reached from the internet with HTTPS in front of it. It
+  refuses plain HTTP from outside the home network. Name the proxy or tunnel in
+  `HATCHDOOR_TRUSTED_PROXY`: without that, its visitors look like the home
+  network. [How to put Hatchdoor on the
+  internet](docs/user-vault/02%20Guides/How%20to%20put%20Hatchdoor%20on%20the%20internet.md)
+  has the recipes.
 - Keep the state folder private. It holds the keys of the sign-in codes,
   readable, and fingerprints of passwords, agent
   keys and sign-ins, never the values themselves, but it can hold Git tokens.

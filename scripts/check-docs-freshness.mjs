@@ -232,6 +232,22 @@ const SURFACES = [
     ],
   },
   {
+    id: "reached-from-outside",
+    label: "How Hatchdoor sees a visitor behind a proxy or tunnel",
+    // #1054: the recipes say what the page shows and what each proxy sends.
+    paths: [
+      "src/arrival.rs",
+      "src/door.rs",
+      "frontend/src/features/security/HowPeopleReach.tsx",
+      "frontend/src/features/security/words.ts",
+      "frontend/src/features/signing-in/HttpsNeededPage.tsx",
+    ],
+    notes: [
+      `${GUIDES}/How to put Hatchdoor on the internet.md`,
+      `${GET_STARTED}/Install Hatchdoor with Docker Compose.md`,
+    ],
+  },
+  {
     id: "people",
     label: "People, invites and admins",
     paths: [
@@ -390,6 +406,7 @@ const SURFACES = [
     label: "Deployment and packaging",
     paths: ["Dockerfile", "docker-compose.yml", ".env.example"],
     notes: [
+      `${GUIDES}/How to put Hatchdoor on the internet.md`,
       `${GET_STARTED}/Install Hatchdoor with Docker Compose.md`,
       `${GUIDES}/How to deploy Hatchdoor with an agent.md`,
       `${GET_STARTED}/Understand where your data lives.md`,

@@ -177,7 +177,7 @@ By default only the computer running Hatchdoor can open it. If an agent or brows
 Do not change `HOST: 0.0.0.0`. After saving the file, run `docker compose up -d` and open `http://<address-of-the-hatchdoor-computer>:42824` from the other device.
 
 > [!warning]
-> This lets every device on your network reach Hatchdoor, protected by your sign-in and your agent keys. Use it only on a network you trust. Do not forward a port of your router to it: Hatchdoor refuses plain HTTP from the internet, and some container set-ups [[The security model#What Docker and Podman pass on|cannot tell the internet from home]]. To reach it from outside, use a VPN or [[#Behind a reverse proxy|a proxy that adds HTTPS]].
+> This lets every device on your network reach Hatchdoor, protected by your sign-in and your agent keys. Use it only on a network you trust. To reach it from outside your home as well, put HTTPS in front of it: [[How to put Hatchdoor on the internet]]. Port 42824 itself is not the one to forward in your router. Hatchdoor refuses plain HTTP from the internet, and some container set-ups [[The security model#What Docker and Podman pass on|cannot tell the internet from home]].
 
 ## Using Podman instead of Docker
 
@@ -241,14 +241,22 @@ A nightly says which build it is in its first log lines, such as `Hatchdoor 2.10
 
 ## Behind a reverse proxy
 
-Hatchdoor refuses plain HTTP from outside your home network, so reaching it from the internet takes HTTPS. A reverse proxy such as Caddy, Traefik or Nginx Proxy Manager, or a tunnel, adds that in front of Hatchdoor. A VPN such as Tailscale or WireGuard needs none of this: its addresses count as home.
+Hatchdoor refuses plain HTTP from outside your home network, so reaching it from the internet takes HTTPS. A reverse proxy or a tunnel adds that in front of Hatchdoor. A VPN such as Tailscale or WireGuard needs none of this: its addresses count as home.
 
-1. Have the proxy serve Hatchdoor at an `https://` address, and pass requests on to port 42824.
-2. Have it send `X-Forwarded-For` and `X-Forwarded-Proto`. Caddy, Traefik and Nginx Proxy Manager do so by themselves. Plain nginx needs two lines in the `location` block:
+An instance that anyone can reach is protected by HTTPS, by a code from a phone at every sign-in, by a wait after ten wrong guesses and by a key for each agent. [[How to put Hatchdoor on the internet]] explains these, and has a recipe to copy for Caddy, nginx, Traefik, Nginx Proxy Manager, a Cloudflare Tunnel and Tailscale. This section is for a proxy you already have.
+
+1. Have the proxy serve Hatchdoor at an `https://` address, and pass requests on to port 42824. How it gets there depends on where the proxy runs:
+   - **On the same computer, not in a container:** at `127.0.0.1:42824`. The `ports` line stays as this guide has it.
+   - **In a container:** at `hatchdoor:42824`, once both containers are on the same Docker network.
+   - **On another computer:** at this computer's address. Open the port for it first: [[#Optional: expose Hatchdoor to your LAN]].
+2. Have it send `X-Forwarded-For` and `X-Forwarded-Proto`. Caddy and Traefik do so by themselves. So does Nginx Proxy Manager, but it needs [[How to put Hatchdoor on the internet#Nginx Proxy Manager|three settings of its own]]. An upload that takes longer than a minute also needs the `readtimeout` line from [[How to put Hatchdoor on the internet#Traefik|the Traefik recipe]]. Plain nginx needs these lines in the `location` block. The last two let attachments over 1 MB through, and let an open page notice changes made elsewhere:
 
    ```nginx
+   proxy_set_header Host $http_host;
    proxy_set_header X-Forwarded-For $remote_addr;
    proxy_set_header X-Forwarded-Proto $scheme;
+   client_max_body_size 50m;
+   proxy_buffering off;
    ```
 
 3. Tell Hatchdoor which address the proxy comes from, in `.env`, and run `docker compose up -d`. For a proxy on another computer that is its address. For one in a container on the same Docker network, give the range of that network, which `docker network inspect <network>` shows under `Subnet`, because a container can get another address after a restart:
@@ -256,6 +264,8 @@ Hatchdoor refuses plain HTTP from outside your home network, so reaching it from
    ```text
    HATCHDOOR_TRUSTED_PROXY=172.18.0.0/16
    ```
+
+   For a proxy on the same computer that is not in a container, it is the address of the computer itself on that network, its `Gateway`. Fix that address first, with the `networks` part of [[How to put Hatchdoor on the internet#Give the proxy a fixed address]], and give `172.30.42.1`. Otherwise Docker can choose another one later, and Hatchdoor then takes every visitor for somebody at home. Keep `127.0.0.1:` in front of the port: other programs and some visitors arrive from the same address, and could pretend to be anyone.
 
    An admin can do the same in **Settings** → **Security** → **How people reach this server**, without a restart. It shows the address your own request came through. Either way, whoever was signed in at your `https://` address signs in there once more, except the admin who names the proxy in Settings.
 

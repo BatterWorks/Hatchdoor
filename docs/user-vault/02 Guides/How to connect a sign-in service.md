@@ -40,7 +40,7 @@ These are the two addresses, with the one you open Hatchdoor at in front. The pa
 
 If you open Hatchdoor at an address that starts with `http://`, such as `http://192.168.1.10:42824`, Pocket ID refuses to send people back there. You notice only when you sign in: Pocket ID saves the app without a warning, and Hatchdoor then says **Pocket ID doesn't accept sign-ins from this Hatchdoor's address yet**. Two ways out:
 
-- **Give Hatchdoor an `https://` address**, with [[Install Hatchdoor with Docker Compose#Behind a reverse proxy|a reverse proxy]]. This is the better one.
+- **Give Hatchdoor an `https://` address**, with [[How to put Hatchdoor on the internet|a reverse proxy or a tunnel]]. This is the better one.
 - **Tell Pocket ID to allow it.** Set `ALLOW_INSECURE_CALLBACK_URLS=true` in Pocket ID's own environment and restart Pocket ID.
 
 > [!warning] That setting covers every app on that Pocket ID

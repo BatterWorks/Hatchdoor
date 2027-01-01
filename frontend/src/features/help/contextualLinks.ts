@@ -88,8 +88,7 @@ export const CONTEXTUAL_HELP = {
     topic: "Setting up a public demo",
   },
   addHttps: {
-    page: "get-started/install-hatchdoor-with-docker-compose",
-    heading: "behind-a-reverse-proxy",
+    page: "guides/how-to-put-hatchdoor-on-the-internet",
     topic: "Adding HTTPS",
   },
   damagedPeopleFiles: {
