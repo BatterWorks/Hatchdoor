@@ -66,6 +66,8 @@ function serve() {
     noWord: false,
     /** Saves alone are answered as if the note were gone. */
     goneForSaves: false,
+    /** This many reads of the note fail, from now on. */
+    failingReads: 0,
     lookupFails: false,
     /** Hears where the page asks the note went, and gets no answer. */
     unansweredLookup: undefined as (() => void) | undefined,
@@ -180,6 +182,10 @@ function serve() {
         },
         404,
       );
+    }
+    if (init?.method !== "PUT" && server.failingReads > 0) {
+      server.failingReads -= 1;
+      return json({ code: "vault_read_unavailable", message: "Busy" }, 503);
     }
     if (
       init?.method === "PUT" &&
@@ -756,9 +762,17 @@ describe("a note whose Vault goes while it is open (#1039)", () => {
         open();
         await editor();
         server[reason] = true;
+        const sendsAgain = withoutTimer(5_000);
         await type("Typed after.\n");
         await screen.findByText(/^Edits aren't saving\./);
         await settle();
+        runEffects();
+        // Once the page knows why, the clock does not repeat the save either:
+        // a timer set before that is cleared by then.
+        sendsAgain.mockClear();
+        act(() => void window.dispatchEvent(new Event("online")));
+        await settle();
+        expect(sendsAgain).not.toHaveBeenCalled();
         expect(server.askedToWrite).toBe(1);
         expect(server.refused).toBe(1);
       },
@@ -806,6 +820,100 @@ describe("a note whose Vault goes while it is open (#1039)", () => {
         }
       },
     );
+
+    it.each([
+      ["vaultGone", "readOnly", ONLY_READ, NOT_SAVING],
+      ["readOnly", "vaultGone", NOT_SAVING, ONLY_READ],
+    ] as const)(
+      "says what stands by now when %s has become %s",
+      async (before, now, said, unsaid) => {
+        const server = serve();
+        open();
+        await editor();
+        server[before] = true;
+        const answer = holdSave(server);
+        await type("Typed after.\n");
+        server[before] = false;
+        server[now] = true;
+        await answer();
+        expect(await screen.findByText(said)).toBeVisible();
+        expect(screen.queryByText(unsaid)).toBeNull();
+        expect(server.refused).toBe(1);
+      },
+    );
+
+    it("sends it after Source closes, when nobody could say meanwhile", async () => {
+      const server = serve();
+      open();
+      await editor();
+      server.readOnly = true;
+      server.noWord = true;
+      let tell = () => {};
+      server.beforeWord = new Promise((resolve) => (tell = resolve));
+      await type("Typed after.\n");
+      await screen.findByText(ONLY_READ);
+      fireEvent.click(screen.getByRole("button", { name: "Source" }));
+      await screen.findByLabelText("Markdown content");
+      server.readOnly = false;
+      await act(async () => tell());
+      await settle();
+      expect(server.writes).toBe(0);
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(server.content).toBe("Typed after.\n"));
+    });
+
+    it("keeps what a later Save in Source was told", async () => {
+      const server = serve();
+      open();
+      await typeInSource("Typed in Source.\n");
+      server.readOnly = true;
+      let tell = () => {};
+      server.beforeWord = new Promise((resolve) => (tell = resolve));
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await screen.findByText(/^Nothing was saved/);
+      server.readOnly = false;
+      server.away = true;
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await screen.findByText(/Could not reach the Hatchdoor server/);
+      server.away = false;
+      await act(async () => tell());
+      await settle();
+      expect(
+        screen.getByText(/Could not reach the Hatchdoor server/),
+      ).toBeVisible();
+    });
+
+    it("says that the note changed, when it is back with other text", async () => {
+      const server = serve();
+      server.lookupFails = true;
+      open();
+      await typeInSource("Typed in Source.\n");
+      server.taken = true;
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await screen.findAllByText(/address now opens a different note/);
+      server.taken = false;
+      server.content = "Theirs.\n";
+      server.hash = "theirs";
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await settle();
+      await settle();
+      expect(
+        await screen.findByText(/^This note changed on disk since you started/),
+      ).toBeVisible();
+    });
+
+    it("finds the note back in Source after a look that failed", async () => {
+      const server = serve();
+      open();
+      await typeInSource("Typed in Source.\n");
+      server.goneForSaves = true;
+      server.failingReads = 1;
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(server.failingReads).toBe(0));
+      await waitFor(() =>
+        expect(screen.queryAllByText(/no note at this address/)).toEqual([]),
+      );
+    });
 
     it("sends it once more, not for ever, when that is refused too", async () => {
       const server = serve();

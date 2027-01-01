@@ -7598,12 +7598,15 @@ says so and offers another look. The next revision that finds a note at the
 address sends text typed in place again, or clears Source's notice. The reason
 for a refusal can be over before the refusal arrives, so `handleSavingEnded` looks
 once for itself (#1071). After `vault_not_found` or `vault_access_too_low` it asks
-`write-capabilities`, and when the page may save it sends text typed in place again
-or clears Source's notice. When nobody can say, text typed in place is sent all the
-same, and the clock's retries go on. These two share one look, until the next
-revision, change of write mode or note. After `note_not_found` Source reads the
-note again, and text typed in place is left to the clock. Closing
-Source without saving leaves unsaved text typed in place, and its draft, alone. Source
+`write-capabilities`. When the page may save, text typed in place is sent again and
+Source's notice goes; when the other of the two reasons stands by then, the notice
+says that one. When nobody can say, text typed in place is sent all the same, once
+Source is closed, and the clock's retries go on. These two share one look, until the
+next revision, change of write mode or note. After `note_not_found` Source reads the
+note again, as the lookup does when it finds the note at its own slug, and text typed
+in place is left to the clock. Only the errors in `SAVING_ENDED_ERRORS` go this way.
+Closing Source without saving throws away no unsaved text typed in place, nor its
+draft, and sends what autosave kept while it was off. Source
 beside the page's own saves (#990): it opens on unsaved text typed in place
 rather than on a stored draft, its base hash follows a save only over the hash
 that save replaced, its Save and its look at the disk wait for a save still
