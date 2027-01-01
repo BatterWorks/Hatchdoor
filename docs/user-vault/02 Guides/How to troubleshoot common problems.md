@@ -144,7 +144,7 @@ If you did not make those mistakes, somebody or something at the same address di
 You reached Hatchdoor over plain HTTP, from outside its home network or while "HTTPS only" is on. Anybody between you and the server could read your password, so Hatchdoor asks for none. An agent gets `403` and "This Hatchdoor needs HTTPS".
 
 - If you have an address that starts with `https://`, use that one.
-- If you run the server, put HTTPS in front of it: [[Install Hatchdoor with Docker Compose#Behind a reverse proxy]]. Over a VPN such as Tailscale, plain HTTP works too, unless "HTTPS only" is on.
+- If you run the server, put HTTPS in front of it: [[How to put Hatchdoor on the internet]]. Over a VPN such as Tailscale, plain HTTP works too, unless "HTTPS only" is on.
 - If you did use `https://`, Hatchdoor does not know about it. Name your proxy, in **Settings** → **Security** → **How people reach this server** when you can get in from home, or with `HATCHDOOR_TRUSTED_PROXY` in `.env`. Then check that the proxy sends `X-Forwarded-Proto`.
 - If you are at home, either "HTTPS only" is on, or your network uses addresses that are not [[The security model#Where a visitor comes from|home addresses]].
 

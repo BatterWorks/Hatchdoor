@@ -409,6 +409,9 @@ Three defaults worth knowing before you deploy:
 - Plain HTTP works at home and over a VPN, and is refused from anywhere else.
   To reach Hatchdoor from the internet, put a reverse proxy or tunnel that adds
   HTTPS in front, and name its address in `HATCHDOOR_TRUSTED_PROXY`.
+  [How to put Hatchdoor on the internet](docs/user-vault/02%20Guides/How%20to%20put%20Hatchdoor%20on%20the%20internet.md)
+  has recipes for Caddy, nginx, Traefik, Nginx Proxy Manager, a Cloudflare
+  Tunnel and Tailscale.
 - `HATCHDOOR_DEMO_MODE=true` runs a read-only, unauthenticated instance for
   public browsing. Visitors get the notes of every vault, or look around the
   whole app as one person you pick. It has no rate limiting of its own (search embeds every
@@ -552,7 +555,10 @@ reference](https://docs-hatchdoor.battercloud.cc/v/bef3df28-8c2e-4722-89ad-bd4d0
 - Choose a password nobody could guess; a few words in a row work well.
 - Back up `data/state` and keep it private. It says who can sign in and who opens
   which vault, and it can hold Git tokens.
-- Do not expose Hatchdoor publicly without HTTPS in front of it.
+- To reach Hatchdoor from the internet, put HTTPS in front of it and name the
+  proxy or tunnel that adds it. [How to put Hatchdoor on the
+  internet](docs/user-vault/02%20Guides/How%20to%20put%20Hatchdoor%20on%20the%20internet.md)
+  says how, and what protects an instance that anyone can reach.
 - Use `HATCHDOOR_DEMO_MODE=true` only for browse-only public test instances.
 - Keep MCP disabled unless you need it.
 - Treat MCP write mode as powerful: it can create, edit, move, delete, and

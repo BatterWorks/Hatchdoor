@@ -60,6 +60,7 @@
 - An agent that tries a public demo is told that the server is a demo and that no key works there. The page **Public demo** says it before you turn the switch on when the server would not start as a demo, and links to the place that fixes it. [#1052]
 - A visitor who changes something on a public demo reads "This is a demo. Nothing can be changed here." where they are looking: above the buttons of the form, with everything they typed still there, under the row that adds someone in **Share**, or in a card in the corner where there is no form to close. [#1053]
 - After a public demo is switched off, each admin reads once from when to when the server was public and as whom visitors looked around, or that anyone could read the notes of all Vaults. A line on top of **Settings** → **Security** says so until that admin opens **Public demo**. [#1053]
+- The manual has a guide, **How to put Hatchdoor on the internet**. It says what protects an instance that anyone can reach, and has recipes to copy for putting HTTPS in front of it, each with its trusted proxy line. **How to add HTTPS** in Settings opens it. The pages that told you to keep Hatchdoor at home, the one an agent installs from included, now lead there. [#1054]
 - The manual has a guide, **How to set up a public demo**, with the steps for an agent that fills one without a browser. [#1053]
 
 ### Changed
@@ -103,6 +104,7 @@
 [#1051]: https://github.com/BatterWorks/Hatchdoor/issues/1051
 [#1052]: https://github.com/BatterWorks/Hatchdoor/issues/1052
 [#1053]: https://github.com/BatterWorks/Hatchdoor/issues/1053
+[#1054]: https://github.com/BatterWorks/Hatchdoor/issues/1054
 [#1062]: https://github.com/BatterWorks/Hatchdoor/issues/1062
 
 ## v2.12.1 - 2026-12-30

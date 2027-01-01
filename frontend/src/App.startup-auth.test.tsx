@@ -2292,7 +2292,7 @@ describe("plain HTTP from outside the home network (#1045)", () => {
     press("How to add HTTPS");
     await waitFor(() =>
       expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(
-        "/docs/get-started/install-hatchdoor-with-docker-compose.md",
+        "/docs/guides/how-to-put-hatchdoor-on-the-internet.md",
       ),
     );
   });

@@ -41,6 +41,8 @@ const FIXTURE_NOTES = [
   "docs/user-vault/01 Get started/Understand where your data lives.md",
   "docs/user-vault/02 Guides/How to troubleshoot common problems.md",
   "docs/user-vault/02 Guides/How to upgrade Hatchdoor.md",
+  "docs/user-vault/02 Guides/How to put Hatchdoor on the internet.md",
+  "docs/user-vault/01 Get started/Install Hatchdoor with Docker Compose.md",
 ];
 
 function run(root, args = []) {
@@ -560,6 +562,33 @@ test("a change to people and access names the security model", async () => {
     const result = run(root);
     assert.equal(result.status, 1, file);
     assert.match(result.stderr, /The security model\.md/, file);
+  }
+});
+
+// #1054: the recipes quote the page and the headers it goes by.
+test("a change to how a visitor is seen names the proxy recipes", async () => {
+  for (const file of [
+    "src/arrival.rs",
+    "src/door.rs",
+    "frontend/src/features/security/HowPeopleReach.tsx",
+    "frontend/src/features/security/words.ts",
+    "frontend/src/features/signing-in/HttpsNeededPage.tsx",
+  ]) {
+    const root = await fixture();
+    // The page in Settings has two guides of its own beside the recipes.
+    for (const guide of [
+      "How to add people and choose admins",
+      "How to get back in when you are locked out",
+    ]) {
+      await write(root, `docs/user-vault/02 Guides/${guide}.md`);
+    }
+    await commit(root, "guides");
+    await write(root, file, "// a new rule\n");
+    await commit(root, "arrival");
+
+    const result = run(root);
+    assert.equal(result.status, 1, file);
+    assert.match(result.stderr, /How to put Hatchdoor on the internet\.md/, file);
   }
 });
 

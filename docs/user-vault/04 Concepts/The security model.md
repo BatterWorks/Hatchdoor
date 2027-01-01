@@ -4,7 +4,7 @@ tags: [type/explanation, topic/security]
 
 # The security model
 
-People sign in with a name, a password and a code from their phone, each agent uses a key that its person made for it, and each Git-backed Vault may hold a token Hatchdoor uses to reach its remote. Give an agent a key of its own, let it change notes only when you need that, and put HTTPS in front of Hatchdoor before you reach it from the internet.
+People sign in with a name, a password and a code from their phone, each agent uses a key that its person made for it, and each Git-backed Vault may hold a token Hatchdoor uses to reach its remote. Give an agent a key of its own, let it change notes only when you need that, and [[How to put Hatchdoor on the internet|put HTTPS in front of Hatchdoor]] before you reach it from the internet.
 
 The rest of this page is the detail. Hatchdoor has three separate kinds of secret. Each protects a different boundary, and none stands in for another.
 
@@ -321,6 +321,8 @@ It does not read the `Forwarded` header for this. When the named proxy does not 
 
 Without a named proxy, the address of the connection counts and those headers do nothing here. Behind a proxy at home every visitor then looks like somebody at home.
 
+That matters most when the proxy or tunnel adds no HTTPS. A visitor from the internet then arrives from a local address, over plain HTTP, and Hatchdoor cannot tell them from somebody at home, so it lets them sign in. Their password has crossed the internet unencrypted by then. [[#HTTPS|"HTTPS only"]] closes that: it refuses every request Hatchdoor does not know to be HTTPS, from home too. The one exception, a connection that starts on the server itself, is described there.
+
 ### What Docker and Podman pass on
 
 A container sees the address that the container software hands on, and that is not always the visitor's. We checked these with a small server in a container, asked from the same computer and from another one:
@@ -341,13 +343,28 @@ Where the table says "for everybody", a visitor from the internet looks like som
 
 Over plain HTTP, whoever sits between a browser and Hatchdoor can read the password, the code and the notes. At home that is your own network. Outside it is anybody, so Hatchdoor accepts plain HTTP from a [[#Where a visitor comes from|home address]] and refuses it from everywhere else, browsers and agents alike. A browser gets a page that says so, and an agent gets an error that names HTTPS as the reason. Only the files the page is drawn with and the open pages of the manual still answer.
 
-Hatchdoor does not do HTTPS itself: the proxy or tunnel in front of it does, and tells Hatchdoor so. [[Install Hatchdoor with Docker Compose#Behind a reverse proxy]] has the settings.
+Hatchdoor does not do HTTPS itself: the proxy or tunnel in front of it does, and tells Hatchdoor so. [[How to put Hatchdoor on the internet]] has a recipe for each common one.
 
 **"HTTPS only"** (**Settings** → **Security**, or `HATCHDOOR_HTTPS_ONLY`) refuses plain HTTP from home too. It is off unless you turn it on. Settings turns it on only when you are there over HTTPS yourself, so that you cannot shut yourself out with it. One thing still gets in over plain HTTP: a connection to `localhost` that starts where Hatchdoor itself runs, and that no proxy handed on. Installed without a container, that is a browser on the server that opens `http://localhost:42824`. When your proxy runs on the same computer and you named `127.0.0.1`, Hatchdoor takes that browser for the proxy and refuses it too. In a container it is the inside of the container, because a browser on the same computer reaches Hatchdoor through the container network. If you are shut out later, because your HTTPS address broke, set `HATCHDOOR_HTTPS_ONLY=false` in `.env` and start Hatchdoor again. That wins over what Settings says.
 
 Turn it on once HTTPS works, and with the proxy named. Without a named proxy Hatchdoor cannot see that anybody arrives over HTTPS, refuses them all, and says so in the log at its start. A browser that opened Hatchdoor over HTTPS while it was on keeps using HTTPS for this address for a year, also after you turn it off.
 
 A sign-in made over HTTPS has a cookie of its own, which the browser never sends over plain HTTP. Somebody who opens Hatchdoor at its `https://` address and at its plain one at home signs in once at each.
+
+## On the internet
+
+Hatchdoor is made to be reached from the internet, with HTTPS in front of it. Anyone can then open the sign-in page, and this is what keeps them there:
+
+- **HTTPS.** Once [[#Where a visitor comes from|the proxy is named]], nobody from outside gets to sign in without it, and no agent gets in.
+- **[[#The code from your phone|A code from a phone]]** after the password, so that a stolen or guessed password is not enough. The switch that asks everyone for it is on unless an admin turns it off.
+- **[[#Wrong guesses|A wait after ten wrong guesses]]**, for each address and for each sign-in name.
+- **A sign-in that ends**, [[#What a sign-in is|after 30 days at most]].
+- **[[#Agent keys|A key for each agent]]**, which does no more than its person may.
+- **[[#Security lines in the log|A line in the log]]** for each wrong guess, which fail2ban or CrowdSec can act on.
+
+What Hatchdoor leaves to the proxy in front is the certificate and protection against floods of requests. [[#What's open without signing in]] lists what a stranger can see.
+
+[[How to put Hatchdoor on the internet]] has the steps.
 
 ## Security lines in the log
 

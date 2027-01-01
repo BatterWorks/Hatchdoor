@@ -12,7 +12,7 @@ Use a server made for it. Never turn your own household's server into a demo: wh
 
 - **Install a second Hatchdoor**, with folders of its own: [[Install Hatchdoor with Docker Compose]].
 - **Invent everything.** Visitors see the notes, sign-in names, the names of groups, Vaults and agent keys, and the devices of the person you pick, all as they are. Only folders of the server and network addresses are left out.
-- **Put HTTPS in front of it**, as for any other server: [[Install Hatchdoor with Docker Compose#Behind a reverse proxy]]. A demo works over plain HTTP too, because no password travels. But then a network in between can read along and change what a visitor gets to see.
+- **Put HTTPS in front of it**, as for any other server: [[How to put Hatchdoor on the internet]]. A demo works over plain HTTP too, because no password travels. But then a network in between can read along and change what a visitor gets to see.
 - **Set the public address** (`HATCHDOOR_PUBLIC_URL`) if links to the demo should show a picture in a chat app.
 
 ## Fill it

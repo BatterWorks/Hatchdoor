@@ -87,6 +87,10 @@ const PAGES: &[(&str, &str)] = &[
         include_str!("../docs/user-vault/02 Guides/How to organize a Vault with layers.md"),
     ),
     (
+        "02 Guides/How to put Hatchdoor on the internet.md",
+        include_str!("../docs/user-vault/02 Guides/How to put Hatchdoor on the internet.md"),
+    ),
+    (
         "02 Guides/How to run an LLM wiki in Hatchdoor.md",
         include_str!("../docs/user-vault/02 Guides/How to run an LLM wiki in Hatchdoor.md"),
     ),
