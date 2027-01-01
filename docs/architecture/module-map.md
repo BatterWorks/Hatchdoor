@@ -3529,7 +3529,9 @@ A Vault's owner is saved after the Vault is, so `begin_add` (`adding.rs`) notes 
 is and which folder is about to be made, and `settle_stopped_adds` ends at the start of the
 server what a kill left. The Vault gets its owner and its entry, and a folder that no Vault
 uses goes when nothing but Hatchdoor's empty clone is in it. An add by an agent whose key had
-ended by then is undone. A Vault with no note stays as it is, so one nobody owns any more does
+ended by then is undone, unless somebody put something in the folder that was made for it. Of a
+folder that was there nobody can tell, so that Vault goes to the removed ones. A Vault with no
+note stays as it is, so one nobody owns any more does
 too.
 
 Since #1041 a caller names where a Vault is with a `DescribedSource`, the registry's

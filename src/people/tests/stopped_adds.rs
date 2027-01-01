@@ -309,43 +309,74 @@ async fn an_agent_was_adding(source: Value, key_is_there: bool, has_a_note: bool
         std::fs::write(folder.join("Roses.md"), "# Roses").expect("note");
     }
 
-    let mut instance = start(&data, &stopped_clock()).await;
-    if key_is_there {
-        // The same when the disk failed once the record had its line.
-        instance.stop().await;
-        for (contents, file) in undone {
+    // The second time the disk failed once the record had its line.
+    for _ in 0..if key_is_there { 2 } else { 1 } {
+        for (contents, file) in &undone {
             std::fs::write(file, contents).expect("as before");
         }
-        instance = start(&data, &stopped_clock()).await;
-    }
-    assert!(is_settled(&data));
-    let mut ann = with_cookies_of(&ann, &instance);
-    let seen = listing(&mut ann).await["vaults"].clone();
-    let garden = (seen.as_array().expect("Vaults").iter()).find(|vault| vault["name"] == "Garden");
-    assert_eq!(garden.is_some(), key_is_there);
-    assert_eq!(folder.exists(), key_is_there || has_a_note);
-    let Some(garden) = garden else {
-        // With a note in it, it stays for the admins.
-        let listed = read_list(&data);
-        let is_listed = listed.values().any(|vault| vault["name"] == "Garden");
-        assert_eq!(is_listed, has_a_note);
+        let instance = start(&data, &stopped_clock()).await;
+        assert!(is_settled(&data));
+        let mut ann = with_cookies_of(&ann, &instance);
+        let seen = listing(&mut ann).await["vaults"].clone();
+        let mut seen = seen.as_array().expect("Vaults").iter();
+        let garden = seen.find(|vault| vault["name"] == "Garden");
+        assert_eq!(garden.is_some(), key_is_there);
+        assert_eq!(folder.exists(), key_is_there || has_a_note);
+        let Some(garden) = garden else {
+            // With a note in it, it stays for the admins.
+            let listed = read_list(&data);
+            let is_listed = listed.values().any(|vault| vault["name"] == "Garden");
+            assert_eq!(is_listed, has_a_note);
+            instance.stop().await;
+            return;
+        };
+        assert_eq!(garden["access"]["level"], "owner");
+        let keys = body(ann.ask("GET", "/api/v1/me", None).await).await["agent_keys"].clone();
+        let mut keys = keys.as_array().expect("keys").iter();
+        let key = keys.find(|key| key["id"] == json!(id)).expect("the key");
+        assert_eq!(
+            key["vaults"],
+            json!({ "picked": [family, garden["vault_id"]] })
+        );
+        let mut entries = added_entries(&data);
+        entries.retain(|entry| entry["vault"]["name"] == "Garden");
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        let entry = &entries[0];
+        assert_eq!(entry["actor"]["sign_in_name"], "Ann");
+        assert_eq!(entry["actor"]["key"]["name"], "Gardener");
         instance.stop().await;
-        return;
-    };
-    assert_eq!(garden["access"]["level"], "owner");
-    let keys = body(ann.ask("GET", "/api/v1/me", None).await).await["agent_keys"].clone();
-    let mut keys = keys.as_array().expect("keys").iter();
-    let key = keys.find(|key| key["id"] == json!(id)).expect("the key");
-    assert_eq!(
-        key["vaults"],
-        json!({ "picked": [family, garden["vault_id"]] })
-    );
-    let mut entries = added_entries(&data);
-    entries.retain(|entry| entry["vault"]["name"] == "Garden");
-    assert_eq!(entries.len(), 1, "{entries:?}");
-    let entry = &entries[0];
-    assert_eq!(entry["actor"]["sign_in_name"], "Ann");
-    assert_eq!(entry["actor"]["key"]["name"], "Gardener");
+    }
+}
+
+/// Nobody can tell whether a folder that was there has been used since.
+#[tokio::test]
+async fn a_folder_an_agent_was_connecting_can_come_back_when_its_key_has_ended() {
+    let data = with_a_people_folder();
+    let (instance, mut admin) = begun(&data, &stopped_clock()).await;
+    let theirs = data.path().join("theirs");
+    std::fs::create_dir(&theirs).expect("folder");
+    std::fs::write(theirs.join("Roses.md"), "# Roses").expect("note");
+    let sent = adding(&data, "Garden", json!({ "type": "local", "path": theirs }));
+    let asks = is_done(&mut admin, "POST", "/api/v1/vaults", sent);
+    let killed = Killed::once_saved(&data, &instance, asks).await;
+    instance.stop().await;
+    killed.left_in(&data);
+    // As an agent of theirs leaves it, whose key is not there any more.
+    let note = state_file(&data, NOTE);
+    let mut noted: Value =
+        serde_json::from_slice(&std::fs::read(&note).expect("noted")).expect("json");
+    let vaults = noted["vaults"].as_object_mut().expect("Vaults");
+    let under_way = vaults.values_mut().next().expect("one");
+    under_way["added_by"]["agent_key"] = json!("gone");
+    std::fs::write(&note, noted.to_string()).expect("noted");
+
+    let instance = start(&data, &stopped_clock()).await;
+    assert!(is_settled(&data));
+    assert!(read_list(&data).is_empty());
+    assert!(theirs.join("Roses.md").is_file());
+    let mut admin = with_cookies_of(&admin, &instance);
+    let removed = body(admin.ask("GET", "/api/v1/removed-vaults", None).await).await;
+    assert_eq!(removed["vaults"][0]["name"], "Garden", "{removed}");
     instance.stop().await;
 }
 

@@ -210,19 +210,27 @@ fn settle(
             Err(Refused::Failed(error)) => return Err(error),
             Err(refused @ Refused::Damaged) => return Err(format!("{refused:?}")),
             // An agent whose key ended since it asked. The same as while the
-            // server goes on, unless somebody put something in the folder that
-            // was made, or removed the Vault. Then it is the admins' to say.
+            // server goes on, except that somebody can have used the Vault by
+            // now. With something in the folder that was made it stays, and of a
+            // folder that was there nobody can tell, so an admin can bring that
+            // one back.
             Err(refused) => {
+                let list = listed(registry)?;
                 let its_own = made.iter().find(|made| made.is_of(vault));
-                let is_listed = listed(registry)?.definition(vault_id).is_some();
-                let is_untouched = its_own.map_or(made.is_empty(), MadeFolder::is_untouched);
-                if is_listed && is_untouched {
-                    warn!(%vault_id, ?refused, "Took a Vault off the list that nobody may add");
-                    let taken_off = registry.take_off(vault_id);
-                    taken_off.map_err(|error| error.to_string())?;
+                let gone = if list.definition(vault_id).is_none() {
+                    Ok(())
+                } else if its_own.is_some_and(MadeFolder::is_untouched) {
+                    registry.take_off(vault_id).map(drop)
+                } else if made.is_empty() {
+                    let removed_at = people.written_now();
+                    let removed = registry.remove(list.revision(), vault_id, removed_at);
+                    removed.map(drop)
                 } else {
                     warn!(%vault_id, ?refused, "A Vault has no owner: whoever added it may not");
-                }
+                    return Ok(());
+                };
+                gone.map_err(|error| error.to_string())?;
+                warn!(%vault_id, ?refused, "Took a Vault off the list that nobody may add");
             }
         }
     }
