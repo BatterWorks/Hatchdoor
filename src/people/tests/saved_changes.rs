@@ -125,6 +125,10 @@ async fn a_saved_change_is_taken_over_when_its_caller_hangs_up() {
     .await;
     assert_eq!(entries(&data, &id)[5..], ended);
 
+    // The removal goes on a moment after its last entry, and nobody brings the
+    // Vault back before it ends.
+    let held = || instance.is_held(id.parse().expect("an ID"));
+    until("its removal has ended", || !held()).await;
     let back = format!("/api/v1/removed-vaults/{id}/bring-back");
     let at = json!({ "expected_registry_revision": list_revision(&data) });
     hang_up_on(&data, &instance, &mut admin, ("POST", &back, Some(at))).await;
