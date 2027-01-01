@@ -1,6 +1,11 @@
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
+import {
+  isDemoRefusal,
+  sayNothingChanges,
+  sayRefusal,
+} from "../../lib/nothingChanges";
 import { KeysOf, Pill } from "../agent-keys";
 import { SettingsLine, SettingsPart, type Back } from "../settings";
 import {
@@ -385,10 +390,11 @@ function ResetWaiting({
     setBusy(true);
     const refusal = await cancelResetLink(person);
     setBusy(false);
-    say(
-      refusal?.message ??
-        `The reset link for ${person.sign_in_name} no longer works.`,
-    );
+    if (refusal) {
+      sayRefusal(refusal, say);
+      return;
+    }
+    say(`The reset link for ${person.sign_in_name} no longer works.`);
   };
   return (
     <div className="settings-notice person-waiting">
@@ -585,6 +591,11 @@ function InviteAgain({
     const made = await inviteAgain(person);
     if ("url" in made) {
       onLink(made);
+      return null;
+    }
+    if (isDemoRefusal(made)) {
+      // A question with nothing filled in has nothing to keep.
+      sayNothingChanges();
       return null;
     }
     return made;

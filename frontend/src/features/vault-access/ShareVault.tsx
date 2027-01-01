@@ -1,10 +1,16 @@
 import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
+import { isDemoRefusal } from "../../lib/nothingChanges";
 import type { Grant, GrantLevel, VaultAccess, VaultSummary } from "../../types";
 import { loadPeople, shownName, usePeople } from "../people";
 import { SettingsModal } from "../settings";
-import { ErrorLine, ProvedDialog, type Refusal } from "../signing-in";
+import {
+  DemoRefusal,
+  ErrorLine,
+  ProvedDialog,
+  type Refusal,
+} from "../signing-in";
 import { AccessList } from "./AccessList";
 import { EffectList } from "./EffectList";
 import { effectsOf, useHeldEffects } from "./effects";
@@ -30,7 +36,7 @@ export function ShareVault({
   const [stopping, setStopping] = useState<Grant | null>(null);
   // What was just chosen for somebody, until the list says it too.
   const [chosen, setChosen] = useState<Record<string, GrantLevel>>({});
-  const [error, setError] = useState<string | null>(null);
+  const [refused, setRefused] = useState<Refusal | null>(null);
   const [busy, setBusy] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
 
@@ -38,13 +44,13 @@ export function ShareVault({
     holder: Holder,
     level: GrantLevel,
   ): Promise<Refusal | null> => {
-    setError(null);
+    setRefused(null);
     setBusy(true);
     setChosen({ [keyOf(holder)]: level });
     const refusal = await share(vault.vault_id, holder, level);
     setChosen({});
     setBusy(false);
-    setError(refusal?.message ?? null);
+    setRefused(refusal);
     return refusal;
   };
 
@@ -70,7 +76,11 @@ export function ShareVault({
         {title}
       </h3>
       <AddSomebody access={access} busy={busy} onAdd={change} />
-      <ErrorLine message={error} />
+      {isDemoRefusal(refused) ? (
+        <DemoRefusal />
+      ) : (
+        <ErrorLine message={refused?.message ?? null} />
+      )}
       <AccessList
         access={access}
         control={(grant) => (
@@ -87,7 +97,7 @@ export function ShareVault({
               aria-label={`Stop sharing with ${nameOf(grant)}`}
               disabled={busy}
               onClick={() => {
-                setError(null);
+                setRefused(null);
                 setStopping(grant);
               }}
             >

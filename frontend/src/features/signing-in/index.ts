@@ -10,6 +10,7 @@ export {
 } from "./signInApi";
 export { ManualLink, PasswordField } from "./AccessBox";
 export { lastUsed, onDay, tieName } from "./deviceWords";
+export { DemoRefusal, RefusedOnADemo } from "./DemoRefusal";
 export { ErrorLine } from "./ErrorLine";
 export { FormButtons } from "./FormButtons";
 export { HttpsNeededPage } from "./HttpsNeededPage";
@@ -35,9 +36,11 @@ export {
   type OwnTie,
 } from "./ownPage";
 export { ProofField, ProvedDialog } from "./Proof";
+export { capital, notesOpen, whenPublic, type PublicTime } from "./publicTime";
 export { useProof } from "./useProof";
 export { sendLabel } from "./useSlowed";
 export { useStillHere } from "./useStillHere";
 export { SinceLastVisit } from "./SinceLastVisit";
 export { SetupRoute } from "./SetupPage";
 export { YourSignIn } from "./YourSignIn";
+export { WhenPublic } from "./WhenPublic";

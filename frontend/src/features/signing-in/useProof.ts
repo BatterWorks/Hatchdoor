@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 
+import { isDemoRefusal } from "../../lib/nothingChanges";
+import { useIsVisitor } from "../../lib/visiting";
 import { isWholeCode, NOT_A_CODE } from "./digits";
 import { proofStands, workingTie, type OwnPage } from "./ownPage";
 import type { Refusal } from "./signInApi";
-import { useIsVisitor } from "../../lib/visiting";
 import { useSlowed, type Slowed } from "./useSlowed";
 
 /** The proof that goes with a sensitive change (design system, "Field for the
@@ -25,11 +26,14 @@ export type Proof = {
   field: RefObject<HTMLInputElement | null>;
   /** Too many wrong ones, or wrong passwords in the same form. */
   slowed: Slowed;
+  /** Whether a demo refused the form, so that it can only be closed. */
+  isRefusedOnADemo: boolean;
   /** Whether the form can be sent. Says what is missing when not. */
   ready: () => boolean;
   /** To send along, or nothing while an earlier proof counts. */
   given: () => string | undefined;
-  /** Whether `refusal` was about the proof, and is now shown at its field. */
+  /** Whether `refusal` is dealt with here. One about the proof shows at its
+   * field. One of a demo sets `isRefusedOnADemo`, which the form has to show. */
   refused: (refusal: Refusal) => boolean;
 };
 
@@ -56,6 +60,7 @@ export function useProof(page: OwnPage | null, isAsked = true): Proof {
   const [askedAgain, setAskedAgain] = useState(false);
   const field = useRef<HTMLInputElement>(null);
   const slowed = useSlowed();
+  const [isRefusedOnADemo, setIsRefusedOnADemo] = useState(false);
   // A demo refuses the change itself, before any proof.
   const isVisitor = useIsVisitor();
   const needed =
@@ -80,6 +85,7 @@ export function useProof(page: OwnPage | null, isAsked = true): Proof {
     error,
     field,
     slowed,
+    isRefusedOnADemo,
     ready: () => {
       if (slowed.wait > 0) {
         return false;
@@ -99,6 +105,10 @@ export function useProof(page: OwnPage | null, isAsked = true): Proof {
     given: () => (needed && by !== "service" ? typed : undefined),
     refused: (refusal) => {
       const { code, message } = refusal;
+      if (isDemoRefusal(refusal)) {
+        setIsRefusedOnADemo(true);
+        return true;
+      }
       if (slowed.by(refusal)) {
         setTyped("");
         return true;

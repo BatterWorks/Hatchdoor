@@ -99,6 +99,7 @@ The demo's fourth Vault, [Team Docs](https://hatchdoor.battercloud.cc/v/ec49f950
 - [[How to run an LLM wiki in Hatchdoor]]
 - [[How to import and work with attachments]]
 - [[How to edit notes with the live editor]]
+- [[How to set up a public demo]]
 
 **Reference**
 

@@ -1,8 +1,9 @@
 import { useId, useRef, useState } from "react";
 
 import { HiddenInDemo, SwitchedOffInput } from "../../components/HiddenInDemo";
+import { isDemoRefusal } from "../../lib/nothingChanges";
 import { useIsVisitor } from "../../lib/visiting";
-import { joinNames, type HomeFolders } from "../signing-in";
+import { joinNames, RefusedOnADemo, type HomeFolders } from "../signing-in";
 import { FolderPicker } from "./FolderPicker";
 import { NoHomeFolders } from "./NoHomeFolders";
 import { SettingsModal } from "./SettingsModal";
@@ -80,6 +81,7 @@ export function VaultCreationDialog({
   const [signIn, setSignIn] = useState<"none" | "token">("none");
   const [credToken, setCredToken] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [isRefusedOnADemo, setIsRefusedOnADemo] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   // A ref rather than the `submitting` state alone: two click events fired
   // before React commits the state update from the first (a double-click or
@@ -152,7 +154,8 @@ export function VaultCreationDialog({
       return;
     }
     const problem = problemWithSource();
-    if (problem) {
+    // A demo hides the folders, so a visitor cannot pick one.
+    if (problem && !(isVisitor && kind === "folder")) {
       setError(problem);
       return;
     }
@@ -184,6 +187,11 @@ export function VaultCreationDialog({
     submittingRef.current = false;
     setSubmitting(false);
     if (!result.ok) {
+      if (isDemoRefusal(result)) {
+        setError(null);
+        setIsRefusedOnADemo(true);
+        return;
+      }
       setError(
         result.code === "registry_revision_conflict"
           ? "This changed elsewhere just now. Try again."
@@ -511,24 +519,28 @@ export function VaultCreationDialog({
         </div>
       ) : null}
 
-      <div className="settings-modal-actions">
-        <button
-          type="button"
-          className="settings-btn"
-          onClick={onClose}
-          disabled={submitting}
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          className="settings-btn settings-btn-hot"
-          onClick={() => void handleSubmit()}
-          disabled={submitting || lacksHome}
-        >
-          {submitting ? "Creating…" : "Create Vault"}
-        </button>
-      </div>
+      {isRefusedOnADemo ? (
+        <RefusedOnADemo onClose={onClose} />
+      ) : (
+        <div className="settings-modal-actions">
+          <button
+            type="button"
+            className="settings-btn"
+            onClick={onClose}
+            disabled={submitting}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="settings-btn settings-btn-hot"
+            onClick={() => void handleSubmit()}
+            disabled={submitting || lacksHome}
+          >
+            {submitting ? "Creating…" : "Create Vault"}
+          </button>
+        </div>
+      )}
     </SettingsModal>
   );
 }

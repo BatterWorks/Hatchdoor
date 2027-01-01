@@ -591,6 +591,8 @@ export { fetchRegistryRevision };
  * Shared by the index's management entry and a Vault's own page. */
 export async function recoverPausedVault(vaultId: VaultId): Promise<{
   ok: boolean;
+  /** Of a refusal. */
+  code?: string;
   message: string;
   vault?: VaultSummary;
   /** The registry revision the enable produced, for a page that sequences
@@ -609,12 +611,14 @@ export async function recoverPausedVault(vaultId: VaultId): Promise<{
   );
   const payload = result.payload as {
     vault?: VaultSummary;
+    code?: string;
     message?: string;
     registry_revision?: number;
   };
   if (!result.ok)
     return {
       ok: false,
+      code: payload.code,
       message: payload.message ?? "This Vault is still paused. Try again.",
     };
   clearRecoveryPending(vaultId);

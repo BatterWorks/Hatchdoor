@@ -13,6 +13,7 @@ import {
   type NewAuthenticator,
   type Refusal,
 } from "./signInApi";
+import type { PublicTime } from "./publicTime";
 
 /** A device as its person can recognise it. */
 export type Device = OnADemo & {
@@ -56,7 +57,8 @@ export type Notice = Device & {
     | "key_cancelled"
     | "key_from_2x"
     | "tie_made"
-    | "tie_removed";
+    | "tie_removed"
+    | "public_demo";
   at: string;
   /** The admin behind it, where one was. */
   by: string | null;
@@ -64,6 +66,8 @@ export type Notice = Device & {
   key?: NoticedKey;
   /** The outside sign-in service it is about. */
   service?: string;
+  /** When this server was a public demo, which only admins are told. */
+  public_demo?: PublicTime;
 };
 
 /** The reader's account at an outside sign-in service. */

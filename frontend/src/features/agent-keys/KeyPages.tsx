@@ -187,6 +187,7 @@ export function MakeKey({
         <FormButtons
           busy={busy}
           wait={proof.slowed.wait}
+          isRefusedOnADemo={proof.isRefusedOnADemo}
           action="Make the key"
           onCancel={back.onClick}
         />
@@ -277,6 +278,7 @@ export function ChangeKey({
         <FormButtons
           busy={busy}
           wait={proof.slowed.wait}
+          isRefusedOnADemo={proof.isRefusedOnADemo}
           action="Save"
           onCancel={back.onClick}
         >

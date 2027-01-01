@@ -72,6 +72,7 @@ import {
 } from "./components/NotePage";
 import { SignInPrompt } from "./components/SignInPrompt";
 import { isAppCovered } from "./lib/appCovered";
+import { NOTHING_CHANGES, onNothingChanges } from "./lib/nothingChanges";
 import { GraphPage } from "./components/graph/GraphPage";
 import { SettingsPage } from "./features/settings/SettingsPage";
 import {
@@ -347,12 +348,18 @@ function VaultWorkspace({
       if (!isDemoReadOnlyError(error)) {
         return false;
       }
-      setWriteNotice("This is a demo. Nothing can be changed here.");
+      setWriteNotice(NOTHING_CHANGES);
       void loadVaults();
       recheckWriteMode();
       return true;
     },
     [loadVaults, recheckWriteMode, setWriteNotice],
+  );
+  // The pages of Settings ask for the same words after a change made with one
+  // press (#1053).
+  useEffect(
+    () => onNothingChanges(() => setWriteNotice(NOTHING_CHANGES)),
+    [setWriteNotice],
   );
   const {
     searchOpen,

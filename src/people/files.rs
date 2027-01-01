@@ -20,6 +20,7 @@ use super::rules::SignInRules;
 use super::sign_in_service::SignInService;
 use super::tie::{Through, Tie};
 use super::vault_access::VaultOnFile;
+use super::was_public::PublicTime;
 
 pub const PEOPLE_FILE: &str = "people.json";
 pub const SIGN_INS_FILE: &str = "sign-ins.json";
@@ -82,6 +83,10 @@ pub struct Person {
     /// new to them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saw_security_at: Option<String>,
+    /// The last time this instance was a public demo, until this admin opened
+    /// the page about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub demo_to_look_at: Option<PublicTime>,
 }
 
 /// A browser or script by the mark it keeps after a sign-in ends.
@@ -117,6 +122,9 @@ pub struct Notice {
     /// The outside sign-in service it is about, by its name of then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
+    /// When this instance was a public demo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_demo: Option<PublicTime>,
     #[serde(flatten)]
     pub from: CameFrom,
 }
@@ -149,6 +157,8 @@ pub enum NoticeOf {
     /// An account at the outside sign-in service lets them in from then on.
     TieMade,
     TieRemoved,
+    /// Anyone could look around in this instance. For its admins.
+    PublicDemo,
 }
 
 /// Where a request came from and how it described itself.
@@ -183,6 +193,7 @@ impl Person {
             devices: Vec::new(),
             notices: Vec::new(),
             saw_security_at: None,
+            demo_to_look_at: None,
         }
     }
 

@@ -277,7 +277,8 @@ export function NameProxy({
     if (busy) {
       return;
     }
-    if (wanted === named) {
+    // A visitor to a demo has no field to change it in, and the server says no.
+    if (wanted === named && !isHidden) {
       onCancel();
       return;
     }
@@ -392,6 +393,7 @@ export function NameProxy({
       <FormButtons
         busy={busy}
         wait={proof.slowed.wait}
+        isRefusedOnADemo={proof.isRefusedOnADemo}
         action="Save"
         onCancel={onCancel}
       />

@@ -153,6 +153,11 @@ export function fakeSecurity({
       };
       return new Response(null, { status: 204 });
     }
+    if (route === "/api/v1/security/demo/seen") {
+      const { on, person } = server.report.public_demo;
+      server.report = { ...server.report, public_demo: { on, person } };
+      return new Response(null, { status: 204 });
+    }
     if (server.slowedFor) {
       return new Response(
         JSON.stringify({ code: "too_many_tries", error: "Too many tries." }),
@@ -232,7 +237,11 @@ export function fakeSecurity({
       case "/api/v1/security/demo":
         return json(server.demo);
       case "/api/v1/security/news":
-        return json({ news: server.report.events.some((each) => each.is_new) });
+        return json({
+          news:
+            server.report.public_demo.look_at !== undefined ||
+            server.report.events.some((each) => each.is_new),
+        });
       case "/api/v1/people":
         return json({ people: server.people, groups: [] });
       case "/api/v1/me":

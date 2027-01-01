@@ -119,6 +119,7 @@ function Picker({
       <FormButtons
         busy={busy}
         wait={proof.slowed.wait}
+        isRefusedOnADemo={proof.isRefusedOnADemo}
         action="Save"
         onCancel={onCancel}
       />

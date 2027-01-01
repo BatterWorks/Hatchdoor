@@ -26,6 +26,7 @@ import type {
   VaultSummary,
 } from "../../types";
 import { isHiddenInDemo, type OnADemo } from "../../lib/visiting";
+import { isDemoRefusal, sayNothingChanges } from "../../lib/nothingChanges";
 import {
   discardHeldDraft,
   listHeldDrafts,
@@ -677,10 +678,15 @@ export function SettingsPage({
         settings?: Setting[];
         last_agent?: LastAgentConnection | null;
         usage_report?: UsageReportStatus;
+        code?: string;
         error?: string;
         fields?: { key: string | null; message: string }[];
         confirmation_required?: Consequence;
       };
+      if (isDemoRefusal(payload)) {
+        sayNothingChanges();
+        return { state: "refused", keys: [] };
+      }
       if (response.status === 409 && payload.confirmation_required) {
         return {
           state: "needs-confirmation",

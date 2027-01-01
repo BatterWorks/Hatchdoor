@@ -5,7 +5,12 @@ import { useEffect, useState } from "react";
 
 import { apiFetch } from "../../api/api";
 import type { VaultId } from "../../types";
-import { loadOwnPage, send, type Refusal } from "../signing-in";
+import {
+  loadOwnPage,
+  send,
+  type PublicTime,
+  type Refusal,
+} from "../signing-in";
 
 type Listed = { vault_id: VaultId; name: string };
 
@@ -50,6 +55,8 @@ export type DemoReport = {
   groups: string[];
   /** The name of the outside sign-in service. */
   service: string | null;
+  /** The last time this server was a demo. */
+  last_time?: PublicTime;
 };
 
 const PATH = "/api/v1/security/demo";

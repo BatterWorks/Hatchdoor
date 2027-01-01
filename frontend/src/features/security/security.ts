@@ -13,6 +13,7 @@ import {
   useAmAdmin,
   type HomeFolders,
   type Refusal,
+  type PublicTime,
 } from "../signing-in";
 
 /** The address of the page. */
@@ -121,7 +122,12 @@ export type SecurityReport = {
   public_url?: string;
   /** Whether this server is a public demo, and whom visitors look around as
    * while it is one. */
-  public_demo: { on: boolean; person: string | null };
+  public_demo: {
+    on: boolean;
+    person: string | null;
+    /** The last time it was one, until the reader opened the page about it. */
+    look_at?: PublicTime;
+  };
 };
 
 export const SECOND_STEP = "HATCHDOOR_SECOND_STEP";
@@ -217,6 +223,16 @@ export async function loadSecurity(): Promise<SecurityReport | null> {
     }
   }
   return report;
+}
+
+/** The reader read on the page about the public demo when this server last was
+ * one, so the checklist has no more to say of it. Sent whatever the report here
+ * says: a page that was open through the restart holds an older one. */
+export async function sawPublicDemo(): Promise<void> {
+  const seen = await send("/api/v1/security/demo/seen", {});
+  if (seen instanceof Response) {
+    await Promise.all([loadSecurity(), lookForNews()]);
+  }
 }
 
 /** The page, read when this starts to look. */

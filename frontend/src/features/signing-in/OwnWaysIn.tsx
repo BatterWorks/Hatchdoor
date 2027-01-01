@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { useIsMobile } from "../../hooks/useIsMobile";
+import { isDemoRefusal, sayNothingChanges } from "../../lib/nothingChanges";
 import { isVisitor } from "../../lib/visiting";
 import { SettingsLine } from "../settings";
 import { PasswordField } from "./AccessBox";
@@ -305,6 +306,7 @@ export function ChangePassword({
       <FormButtons
         busy={busy}
         wait={proof.slowed.wait}
+        isRefusedOnADemo={proof.isRefusedOnADemo}
         action="Change password"
         onCancel={onCancel}
       />
@@ -403,6 +405,7 @@ export function AddPassword({
       <FormButtons
         busy={busy}
         wait={proof.slowed.wait}
+        isRefusedOnADemo={proof.isRefusedOnADemo}
         action="Save password"
         onCancel={onCancel}
       />
@@ -555,6 +558,7 @@ export function StopUsingCode({
       <FormButtons
         busy={busy}
         wait={proof.slowed.wait}
+        isRefusedOnADemo={proof.isRefusedOnADemo}
         action="Stop using it"
         isDanger
         onCancel={onCancel}
@@ -570,10 +574,13 @@ export function NewPhone({
   page,
   onDone,
   onCancel,
+  onRefused,
 }: {
   page: OwnPage;
   onDone: () => void;
   onCancel: () => void;
+  /** A demo gives no key to scan, so there is no form. */
+  onRefused: () => void;
 }) {
   const stillHere = useStillHere();
   // It is on the page from the moment it counts, before this form is gone.
@@ -590,6 +597,11 @@ export function NewPhone({
   const digitsField = useRef<HTMLInputElement>(null);
 
   const [attempt, setAttempt] = useState(0);
+  const [isRefusedOnADemo, setIsRefusedOnADemo] = useState(false);
+  const leave = useRef(onRefused);
+  useEffect(() => {
+    leave.current = onRefused;
+  });
 
   useEffect(() => {
     let gone = false;
@@ -600,6 +612,9 @@ export function NewPhone({
       if ("key" in offered) {
         setNotOffered(null);
         setAuthenticator(offered);
+      } else if (isDemoRefusal(offered)) {
+        sayNothingChanges();
+        leave.current();
       } else {
         setNotOffered(offered.message);
       }
@@ -639,6 +654,8 @@ export function NewPhone({
       );
     } else if (refusal.code === "proof_needed") {
       setAsking(true);
+    } else if (isDemoRefusal(refusal)) {
+      setIsRefusedOnADemo(true);
     } else {
       setError(refusal.message);
       if (refusal.code === "wrong_authenticator_code") {
@@ -704,6 +721,7 @@ export function NewPhone({
             />
             <FormButtons
               busy={busy || !authenticator}
+              isRefusedOnADemo={isRefusedOnADemo}
               action={isFirst ? "Start using codes" : "Use the new phone"}
               onCancel={onCancel}
             />

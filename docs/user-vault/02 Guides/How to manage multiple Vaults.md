@@ -23,7 +23,7 @@ Your home folder is made for you when you are added. When Hatchdoor says there i
 Two Vaults cannot share notes, so a folder that is already a Vault, sits inside one, or contains one is refused with `409 vault_path_overlap`. The message names the Vault in the way and how the folders relate, such as `This folder is inside the disabled Vault "Archive"`. A disabled Vault still keeps its folder. A Vault also cannot overlap Hatchdoor's own data folders: the one holding `vaults.json` (`/data/state` in the container), the cache folder, or the folder of the settings file. Hatchdoor refuses such a Vault with `400 invalid_vault_definition`, whether you are creating, editing or resuming it. The people folder and a home folder itself are refused too, with `400 vault_folder_is_a_home`: the Vaults go inside a home folder.
 
 > [!note]
-> On a public demo (`HATCHDOOR_DEMO_MODE=true`) nobody can add a Vault. Where visitors look around as somebody, the form opens and shows no folder of the server. With nobody picked there is no Settings screen at all. See [[The security model#A public demo]].
+> On a public demo (`HATCHDOOR_DEMO_MODE=true`) nobody can add, share, pause or disconnect a Vault. Where visitors look around as somebody, they can open and fill in **Add a Vault** and **Share**, which show no folder of the server, and the last step says that nothing can be changed. With nobody picked there is no Settings screen at all, and visitors read every Vault that is on. To fill a demo with Vaults, see [[How to set up a public demo]].
 
 ## Where each Vault shows up
 

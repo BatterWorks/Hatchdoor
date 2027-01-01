@@ -182,7 +182,7 @@ What the page **Your sign-in and agent keys** in Settings uses. Every route here
 - `sign_ins`, the one the request carries first: `id`, `this_device`, `device` ("Firefox on Linux", or `null`), `address`, `place` (`home` for a private address, `outside` for any other, or `proxy` for a private address of a request that came through a proxy), `way_in` (`password` or `service`), `signed_in_at`, `last_used_at`, `kept` and `ends_at`.
 - `agent_keys`, the person's own, and `agents`: `{"connect", "change_notes"}`, whether the two agent switches are on. See [[#Agent keys]].
 - `home_folders`: `{"ready"}`, whether this server has a place for home folders, so whether a Vault can be added by name. While it has none, an admin also gets what to do about it: `to_add`, `{"volume", "variable"?}`, the line to add under `volumes` in the setup file and, only when that is not enough, one for `environment`, or `in_the_way`, the Vaults that are where the home folders go, each with `vault_id` and `name`.
-- `notices`: `id`, `what` (`new_device`, `password_changed`, `password_added`, `password_removed`, `authenticator_added`, `authenticator_replaced`, `authenticator_removed` by an admin, `code_given_up` when the person stopped using theirs, `password_reset` with an admin's link, `password_reset_from_server` with a link of the command, `tie_made` and `tie_removed` for an account at the outside sign-in service, `key_made`, `key_changed` and `key_cancelled` for an agent key, or `key_from_2x` for the first admin after an update from 2.x whose agents still share one token), `at`, `by` (the sign-in name of the admin who did it, else `null`), `service` (the name of the service, for the two about an account there), `key` (the agent key the last four are about: `id`, `name`, `level` and `vaults`, and `ends_at` for `key_from_2x`), `device_id` (the same for two notices about one device), `device`, `address` and `place`.
+- `notices`: `id`, `what` (`new_device`, `password_changed`, `password_added`, `password_removed`, `authenticator_added`, `authenticator_replaced`, `authenticator_removed` by an admin, `code_given_up` when the person stopped using theirs, `password_reset` with an admin's link, `password_reset_from_server` with a link of the command, `tie_made` and `tie_removed` for an account at the outside sign-in service, `key_made`, `key_changed` and `key_cancelled` for an agent key, `key_from_2x` for the first admin after an update from 2.x whose agents still share one token, or `public_demo` for every admin after the server was a public demo), `at`, `by` (the sign-in name of the admin who did it, else `null`), `service` (the name of the service, for the two about an account there), `key` (the agent key the last four are about: `id`, `name`, `level` and `vaults`, and `ends_at` for `key_from_2x`), `device_id` (the same for two notices about one device), `device`, `address` and `place`. `public_demo` has `public_demo` too, in the form of `look_at` under [[#Security]], and settling it once answers for all devices.
 
 Beside `unusable`, `invalid_request` and `internal_error` above, these refuse:
 
@@ -272,7 +272,7 @@ What the page **Security** in Settings uses. Every route needs an admin's sign-i
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/api/v1/security` | Everything the page shows. The fields are below. |
-| GET | `/api/v1/security/news` | `{"news"}`, whether something happened that this admin has not seen on the page. |
+| GET | `/api/v1/security/news` | `{"news"}`, whether something happened that this admin has not seen on the page, or `look_at` below is there for them. |
 | POST | `/api/v1/security/seen` | This admin saw the page. Body: `{"as_of"}`, the time in the answer they saw, so that something that happened since stays new. `204`. |
 | POST | `/api/v1/security/sign-in-service` | Connect an outside sign-in service. Body: `{"name"?, "address", "client_id", "client_secret", "strong_words"?, "proof"?}`. Without a `name` it is called after the host in the address, and without `strong_words` it begins with the shipped ones. Hatchdoor asks the service who it is before it answers. `204`. |
 | PUT | `/api/v1/security/sign-in-service` | Change it. The body is the same, with an optional `sign_out` and `current_address`, the address you saw: another one is refused. An empty `client_secret` keeps the one there is, at the same address. Another `address` is another service: everyone connects their account again, and the sign-ins made through the old one end, except the one that asks, unless `sign_out` is `false`. `204`. |
@@ -280,6 +280,7 @@ What the page **Security** in Settings uses. Every route needs an admin's sign-i
 | POST | `/api/v1/security/sign-in-service/direct` | Go straight to the service, or show the sign-in page again. Body: `{"direct", "proof"?}`. `204`, or `409 no_sign_in_service` when none is connected. |
 | POST | `/api/v1/security/sign-everyone-out` | End every sign-in on this server but the one the request carries. Body: `{"proof"?}`. `204`. |
 | GET | `/api/v1/security/demo` | Whom visitors of a public demo look around as, and what they would see. The fields are below. |
+| POST | `/api/v1/security/demo/seen` | This admin saw when the server was a public demo, so `look_at` below goes away for them. `204`. |
 | PUT | `/api/v1/security/demo` | Pick the demo person. Body: `{"person_id", "proof"?}`, where `null` picks nobody. `204`, or `409 demo_person_set_on_server` while `HATCHDOOR_DEMO_PERSON` names one. |
 
 `GET /api/v1/security` answers with:
@@ -298,7 +299,7 @@ What the page **Security** in Settings uses. Every route needs an admin's sign-i
 - `public_url`, only when one is set: the public address.
 - `arrival`, how this very request arrived: `address`, `at_home`, `https`, `proxy` (the address of a program that passed it on), `proxy_is_named`, and `claimed_address`, the visitor's address according to a proxy that nobody named.
 - `settings`: the four settings of the page and the two agent switches, as `GET /api/settings` has them.
-- `public_demo`: `on`, whether the server is a demo now, and `person`, the sign-in name of the demo person or `null`.
+- `public_demo`: `on`, whether the server is a demo now, and `person`, the sign-in name of the demo person or `null`. After the switch went off it also has `look_at`, the last time the server was a demo, until this admin sent `POST /api/v1/security/demo/seen`. That is `from`, `to`, `person` (whom visitors looked around as, or `null`) and `vaults` (with nobody picked, how many Vaults anyone could read, else `null`).
 
 `GET /api/v1/security/demo` answers with:
 
@@ -308,6 +309,7 @@ What the page **Security** in Settings uses. Every route needs an admin's sign-i
 - `people`, everyone who can be picked: `id`, `sign_in_name`, `admin`, `joined`, `reads` (the IDs of the Vaults they read), `agent_keys` and `devices` as numbers, and the name of one of each in `an_agent_key` and `a_device`.
 - `vaults`: `vault_id`, `name`, `enabled`, `notes` and `demoted_notes`, which are `null` when the folder cannot be read.
 - `groups`, their names, and `service`, the name of the outside sign-in service or `null`.
+- `last_time`, the last time the server was a demo, in the form of `look_at` above. Left out when it never was one, and on a demo.
 
 These refuse the routes that connect, change and disconnect a service and go straight to it, beside `unusable` with a `field` and those above:
 

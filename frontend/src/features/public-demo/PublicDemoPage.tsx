@@ -1,9 +1,14 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 
 import type { VaultId } from "../../types";
 import { CONTEXTUAL_HELP } from "../help";
 import { SettingsLine } from "../settings";
-import { ManualLink } from "../signing-in";
+import {
+  ManualLink,
+  notesOpen,
+  WhenPublic,
+  type PublicTime,
+} from "../signing-in";
 import { CouldNotRead } from "./CouldNotRead";
 import { usePublicDemo, type DemoReport } from "./publicDemo";
 import { WhatVisitorsSee } from "./WhatVisitorsSee";
@@ -11,21 +16,35 @@ import { WhatVisitorsSee } from "./WhatVisitorsSee";
 /** Whether this server is a public demo, what would keep it from starting as
  * one, and whom visitors look around as. */
 export function PublicDemoPage({
+  onSaw,
   onPick,
   onOpenAgents,
   onOpenVault,
 }: {
+  /** The reader has before them when it last was one. */
+  onSaw: () => void;
   onPick: () => void;
   onOpenAgents: () => void;
   onOpenVault: (vault: VaultId) => void;
 }) {
   const { report, readAgain } = usePublicDemo();
+  const hasLastTime = Boolean(report?.last_time);
+  const saw = useRef(onSaw);
+  useEffect(() => {
+    saw.current = onSaw;
+  });
+  useEffect(() => {
+    if (hasLastTime) {
+      saw.current();
+    }
+  }, [hasLastTime]);
   if (!report) {
     return report === null ? <CouldNotRead onAgain={readAgain} /> : null;
   }
   const picked = report.people.find(({ id }) => id === report.person_id);
   return (
     <>
+      {report.last_time ? <LastTime time={report.last_time} /> : null}
       <SettingsLine
         title="This server is a demo"
         control={
@@ -92,6 +111,22 @@ export function PublicDemoPage({
         <WhatVisitorsSee report={report} person={picked ?? null} />
       )}
     </>
+  );
+}
+
+function LastTime({ time }: { time: PublicTime }) {
+  const notes = notesOpen(time);
+  return (
+    <SettingsLine title="The last time" control={null}>
+      <WhenPublic time={time} isFirst />.{" "}
+      {time.person ? (
+        <>Visitors looked around as {time.person}.</>
+      ) : notes ? (
+        `Nobody was picked, so visitors could read ${notes}.`
+      ) : (
+        "Nobody was picked, and no Vault was on, so there was nothing to read."
+      )}
+    </SettingsLine>
   );
 }
 

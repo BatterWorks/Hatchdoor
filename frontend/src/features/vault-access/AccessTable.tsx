@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { SetWriteNotice } from "../../hooks/useWriteMode";
 import type { GrantLevel, VaultSummary } from "../../types";
 import { createQueue } from "../../lib/inTurn";
+import { sayRefusal } from "../../lib/nothingChanges";
 import {
   getVaultCollectionSnapshot,
   refreshVaultCollection,
@@ -329,9 +330,11 @@ function Squares({
         }
         const refused = await set(vault, holder, was);
         if (refused) {
-          say(
-            refused.message,
-            stillHere.current ? { label: "Undo", run: undo } : undefined,
+          sayRefusal(refused, (message) =>
+            say(
+              message,
+              stillHere.current ? { label: "Undo", run: undo } : undefined,
+            ),
           );
         } else if (cards.current === ofThis) {
           putAway();
@@ -359,7 +362,7 @@ function Squares({
       }
       const refusal = await set(vault, holder, level);
       if (refusal) {
-        say(refusal.message);
+        sayRefusal(refusal, say);
       } else if (stillHere.current) {
         say(whatItDid({ vaultName: vault.name, access, holder, level }), {
           label: "Undo",

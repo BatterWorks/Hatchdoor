@@ -1,4 +1,5 @@
 import { createQueue } from "../../lib/inTurn";
+import { sayRefusal } from "../../lib/nothingChanges";
 import { joinNames, say, useStillHere } from "../signing-in";
 import { effectsOf, knownVaultsNow, withoutMember } from "../vault-access";
 import {
@@ -60,7 +61,7 @@ export function useMembership() {
         return;
       }
       if (refusal) {
-        say(refusal.message);
+        sayRefusal(refusal, say);
         return;
       }
       say(words, () =>

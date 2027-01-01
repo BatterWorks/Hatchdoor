@@ -45,6 +45,7 @@ mod token_from_2x;
 #[cfg(test)]
 pub(crate) use service_exchange::reach_a_sign_in_service;
 mod vault_access;
+mod was_public;
 mod wrong_guesses;
 
 use std::collections::HashMap;
@@ -97,6 +98,7 @@ use service_sign_out::{Heard, SignedOutThere};
 use tie::{ErrandTrip, HalfWay, KeptProvider, Through};
 use token_from_2x::SeenToken;
 use vault_access::named_in;
+use was_public::PublicTime;
 use wrong_guesses::{Key as CountedUnder, Try, Wrong, WrongGuesses};
 
 /// How long one lasts without being used, when the person did not ask to stay
@@ -873,6 +875,7 @@ impl PeopleAccess {
             ..Person::new(new_id()?, sign_in_name.to_string(), self.inner.clock.now())
         };
         let (keep, through) = (way_in.keep, way_in.through.clone());
+        let was_public = self.untold_public_times();
         let signed_in =
             self.sign_in_person(&person.clone(), keep, through, caller, |records, act| {
                 // Asked again now that nobody else can change the answer: two
@@ -887,8 +890,10 @@ impl PeopleAccess {
                 records.people.push(person);
                 records.old_web_token = None;
                 records.tell_of_the_token_of_2x(act.now)?;
+                records.tell_admins_it_was_public(&was_public, act.now)?;
                 Ok(along)
             })?;
+        self.told_it_was_public();
         if let Some(state_dir) = &self.inner.state_dir {
             setup_link::end_all(state_dir);
         }
@@ -1523,6 +1528,7 @@ impl Person {
         from: &CameFrom,
         now: SystemTime,
     ) -> Result<(), Refused> {
+        let is_public_demo = what == NoticeOf::PublicDemo;
         self.notices.push(Notice {
             id: new_id()?,
             what,
@@ -1532,9 +1538,27 @@ impl Person {
             answered_on: Vec::new(),
             key: None,
             service: None,
+            public_demo: None,
             from: from.clone(),
         });
-        keep_newest(&mut self.notices, NOTICES_KEPT);
+        // The times this was a public demo are counted apart, so that they push
+        // out no word about a sign-in.
+        let most = if is_public_demo {
+            was_public::TIMES_KEPT
+        } else {
+            NOTICES_KEPT
+        };
+        let is_alike = |notice: &Notice| (notice.what == NoticeOf::PublicDemo) == is_public_demo;
+        if self
+            .notices
+            .iter()
+            .filter(|notice| is_alike(notice))
+            .count()
+            > most
+        {
+            let oldest = self.notices.iter().position(is_alike);
+            self.notices.remove(oldest.unwrap_or(0));
+        }
         Ok(())
     }
 }

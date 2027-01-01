@@ -186,7 +186,7 @@ function toSetup(payload: SettingsPayload): AgentSetup {
 }
 
 export type SetupResult<T> =
-  { ok: true; value: T } | { ok: false; message: string };
+  { ok: true; value: T } | { ok: false; code?: string; message: string };
 
 export async function fetchAgentSetup(): Promise<SetupResult<AgentSetup>> {
   try {
@@ -205,6 +205,7 @@ async function saveSettings(
   try {
     const response = await patchSettings(updates);
     const payload = (await response.json()) as SettingsPayload & {
+      code?: string;
       error?: string;
       fields?: { message: string }[];
     };
@@ -213,7 +214,7 @@ async function saveSettings(
         payload.fields?.map((field) => field.message).join(" ") ||
         payload.error ||
         "Nothing was saved.";
-      return { ok: false, message };
+      return { ok: false, code: payload.code, message };
     }
     return { ok: true, value: toSetup(payload) };
   } catch {

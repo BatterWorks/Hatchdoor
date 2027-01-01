@@ -8,7 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loadOwnPage, type Notice } from "./ownPage";
 import {
@@ -563,4 +563,71 @@ it("tells the first admin that the agents of 2.x need a key, before the rest (#1
     await screen.findByRole("heading", { name: "Agent keys" }),
   ).toBeVisible();
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+describe("a server that was a public demo (#1053)", () => {
+  const wasPublic = (
+    over: Partial<NonNullable<Notice["public_demo"]>> = {},
+    id = "d1",
+  ) =>
+    notice({
+      id,
+      what: "public_demo",
+      device: null,
+      address: null,
+      place: null,
+      public_demo: {
+        // Of this test's own clock, as the page shows a reader theirs.
+        from: new Date(2026, 11, 20, 9, 12).toISOString(),
+        to: new Date(2026, 11, 29, 22, 40).toISOString(),
+        person: "nora",
+        vaults: null,
+        ...over,
+      },
+    });
+  const dialog = () =>
+    screen.findByRole("dialog", { name: "Since you were last here" });
+
+  it("tells from when to when, and as whom visitors looked around", async () => {
+    const server = fakeOwnPage({ notices: [wasPublic()] });
+    show();
+    expect(await dialog()).toHaveTextContent(
+      "This server was a public demo from 20 December, 09:12 to 29 December, 22:40.Anyone with the address could look around as nora, without signing in. Nobody could change anything.",
+    );
+    expect(screen.queryByText(/Didn't expect this/)).toBeNull();
+    press("Fine");
+    expect(await screen.findByText("What is new")).toBeVisible();
+    expect(server.sent).toEqual([
+      ["notices/settle", { ids: ["d1"], mine: true }],
+    ]);
+  });
+
+  it("says that the notes of all Vaults were open when nobody was picked", async () => {
+    fakeOwnPage({
+      notices: [
+        wasPublic({
+          from: new Date(2026, 11, 29, 21, 55).toISOString(),
+          person: null,
+          vaults: 7,
+        }),
+      ],
+    });
+    show();
+    expect(await dialog()).toHaveTextContent(
+      "This server was a public demo on 29 December, from 21:55 to 22:40.Nobody was picked to look around as, so anyone with the address could read the notes in all 7 Vaults. Nobody could change anything.Didn't expect this? The switch is in the setup file on the server, so someone who can reach that file turned it on.",
+    );
+  });
+
+  it("comes before news that asks whether it was the reader", async () => {
+    fakeOwnPage({
+      notices: [notice(), wasPublic(), wasPublic({ person: "tomas" }, "d2")],
+    });
+    show();
+    expect(await dialog()).toHaveTextContent(/as nora.*as tomas/);
+    expect(screen.queryByRole("button", { name: "That was me" })).toBeNull();
+    press("Fine");
+    expect(
+      await screen.findByRole("button", { name: "That was me" }),
+    ).toBeVisible();
+  });
 });

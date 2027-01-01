@@ -4290,7 +4290,19 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
         </div>
       </div>
 
-      <p class="blurb"><b><i>Public demo</i> is the last line of the <a href="#security">checklist</a>, always there</b>, with the mark for <i>Your choice</i>: <i>Not a public demo</i>, or <i>This server is a public demo</i>. Its page says on a <span class="key">.settings-line</span> whether the switch is on, which only the setup file on the server changes, and on the next one whom visitors look around as. While something would keep a demo from starting, a <span class="key">.settings-notice-warn</span> between the two lists it, each with a link to where it is put right.</p>
+      <p class="blurb"><b>A form opens and fills in as on any other server, and its last step says no</b> (#1027, option A; #1053). The refusal stands just above the buttons, where the reader is looking: a <span class="key">.settings-notice-refused</span>, which is a <span class="key">.settings-notice</span> with its line in <span class="key">--hot</span> on <span class="key">--hot-soft</span> and its words in <span class="key">--ink</span>, always <i>This is a demo. Nothing can be changed here.</i> The one button left is <i>Close</i>, a plain <span class="key">.settings-btn</span>: at the right in a dialog, at the left on a page, with the keyboard on it. What was typed stays. In the Share window the same notice stands under the row that adds somebody, and the window keeps its <i>Done</i>, because each choice in it is a change of its own.</p>
+
+      <div class="stage">
+        <div style="max-width:24rem; display:grid; gap:1rem;">
+          <label style="display:grid; gap:0.35rem;"><span style="font-size:0.9rem; font-weight:600;">Sign-in name</span><input value="emma" style="font:0.82rem var(--font-mono); padding:0.45rem 0.6rem; border:1px solid var(--rule-strong); background:var(--paper); color:var(--ink); border-radius:0;"></label>
+          <div role="alert" style="border:1px solid var(--hot); background:var(--hot-soft); color:var(--ink); padding:0.7rem 0.9rem; font-size:0.82rem; line-height:1.5;">This is a demo. Nothing can be changed here.</div>
+          <div style="display:flex; justify-content:flex-end;"><button type="button" style="font:600 0.72rem var(--font-mono); padding:0.45rem 0.9rem; border:1px solid var(--rule-strong); background:transparent; color:var(--ink); border-radius:0;">Close</button></div>
+        </div>
+      </div>
+
+      <p class="blurb"><b>A change made with one press has no form to say it in</b>, such as <i>Sign out</i> or a square of the table, so the same words come in the corner card, <span class="key">.write-notice.is-toast</span>. So does a refusal before a form could open, and one on a page with no way out of its own, such as the page of a Vault, where what was typed stays too. A page never says a demo&rsquo;s refusal in its own error line.</p>
+
+      <p class="blurb"><b><i>Public demo</i> is the last line of the <a href="#security">checklist</a>, always there</b> and on top only after the switch went off, with the mark for <i>Your choice</i>: <i>Not a public demo</i>, or <i>This server is a public demo</i>. Its page says on a <span class="key">.settings-line</span> whether the switch is on, which only the setup file on the server changes, and on the next one whom visitors look around as. While something would keep a demo from starting, a <span class="key">.settings-notice-warn</span> between the two lists it, each with a link to where it is put right.</p>
 
       <p class="blurb"><b>Two lists say what visitors get</b>, <span class="key">.demo-lists</span>: <i>What visitors see</i> with a tick in <span class="key">--co-success</span>, and beside it, a little narrower, <i>What stays hidden</i> with a &times; in <span class="key">--muted</span>. Below 800px they stand under each other. Each line has a name in 600 0.88rem and a sentence in <span class="key">--muted</span> with the real names and numbers of this server. The form that picks somebody shows the same two lists under its one field, and they change with the choice before anything is saved.</p>
 
@@ -4301,7 +4313,9 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
         </div>
       </div>
 
-      <div class="tag-row"><span class="key">components/HiddenInDemo.tsx</span><span class="key">features/public-demo/PublicDemoPage.tsx</span><span class="key">features/public-demo/PickDemoPerson.tsx</span><span class="key">features/public-demo/WhatVisitorsSee.tsx</span><span class="key">.hidden-in-demo</span><span class="key">.is-switched-off</span><span class="key">.demo-lists</span></div>
+      <p class="blurb"><b>Once the switch is off again, each admin is told one time</b> in <i>Since you were last here</i>: from when to when the server was a public demo, as whom visitors looked around, and that nobody could change anything. With nobody picked it says instead that anyone could read the notes in all Vaults. A paragraph each, as for other news there, with <i>What visitors could see</i> and a hot <i>Fine</i>. The <a href="#security">checklist</a> keeps a line for it on top, with the mark for <i>Needs a look</i>, until that admin opens <i>Public demo</i>. That page then starts with a <span class="key">.settings-line</span> called <i>The last time</i>, which stays.</p>
+
+      <div class="tag-row"><span class="key">components/HiddenInDemo.tsx</span><span class="key">features/public-demo/PublicDemoPage.tsx</span><span class="key">features/public-demo/PickDemoPerson.tsx</span><span class="key">features/public-demo/WhatVisitorsSee.tsx</span><span class="key">features/signing-in/DemoRefusal.tsx</span><span class="key">features/signing-in/WhenPublic.tsx</span><span class="key">.hidden-in-demo</span><span class="key">.settings-notice-refused</span><span class="key">.is-switched-off</span><span class="key">.demo-lists</span></div>
     </section>
 
   </main>

@@ -8,6 +8,7 @@ import { onDay, say, useOwnPage } from "../signing-in";
 import { HowPeopleReach, NameProxy } from "./HowPeopleReach";
 import {
   loadSecurity,
+  sawPublicDemo,
   useSecurity,
   valueOf,
   SIGN_IN_DAYS,
@@ -269,6 +270,7 @@ export function SecurityPage() {
           back={back}
         >
           <PublicDemoPage
+            onSaw={() => void sawPublicDemo()}
             onPick={() => goTo("pick-demo-person")}
             onOpenAgents={() => setSearchParams({ page: "agents" })}
             onOpenVault={(vault) => setSearchParams({ vault })}

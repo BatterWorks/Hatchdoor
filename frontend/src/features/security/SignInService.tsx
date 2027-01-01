@@ -755,6 +755,7 @@ export function ServiceForm({
       <FormButtons
         busy={busy}
         wait={proof.slowed.wait}
+        isRefusedOnADemo={proof.isRefusedOnADemo}
         action={service ? "Save" : "Connect"}
         onCancel={onCancel}
       />

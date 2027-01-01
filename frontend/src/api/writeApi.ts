@@ -1,3 +1,4 @@
+import { isDemoRefusal } from "../lib/nothingChanges";
 import { isSameText } from "../lib/writeDrafts";
 import { apiFetch } from "./api";
 import { readJson } from "./apiError";
@@ -85,17 +86,12 @@ async function parseError(
   }
 }
 
-/** The stable code the server sends for every mutation and Vault-control
- * refusal in demo mode (`src/handlers/vaults.rs`'s `demo_read_only_response`). */
-export const DEMO_READ_ONLY_CODE = "demo_read_only";
-
 /** True for any write-API error carrying the demo-read-only code — the one
  * refusal the shell renders in its own words rather than the server's
  * (#152). */
 export function isDemoReadOnlyError(error: unknown): boolean {
   return (
-    error instanceof Error &&
-    (error as Error & { code?: string }).code === DEMO_READ_ONLY_CODE
+    error instanceof Error && isDemoRefusal(error as Error & { code?: string })
   );
 }
 

@@ -55,9 +55,9 @@ use crate::handlers::{
     publish_recovery_branch_handler, put_in_group_handler, refresh_vault_handler,
     remove_authenticator_handler, remove_group_handler, remove_password_handler,
     remove_person_handler, removed_vaults_handler, rename_group_handler, rename_person_handler,
-    replace_authenticator_handler, retry_vault_handler, return_handler, saw_security_handler,
-    security_handler, security_news_handler, session_handler, set_admin_handler,
-    settle_notices_handler, share_vault_handler, share_vault_with_group_handler,
+    replace_authenticator_handler, retry_vault_handler, return_handler, saw_public_demo_handler,
+    saw_security_handler, security_handler, security_news_handler, session_handler,
+    set_admin_handler, settle_notices_handler, share_vault_handler, share_vault_with_group_handler,
     sign_everyone_out_handler, sign_in_handler, sign_out_handler, sign_out_person_handler,
     signed_out_handler, spa_index_handler, spa_not_found_handler, spa_note_handler,
     stop_sharing_vault_handler, stop_sharing_vault_with_group_handler, sync_vault_handler,
@@ -282,6 +282,7 @@ pub fn build_router(state: AppState) -> Router {
                 "/api/v1/security/demo",
                 get(public_demo_handler).put(pick_demo_person_handler),
             )
+            .route("/api/v1/security/demo/seen", post(saw_public_demo_handler))
             .route("/api/v1/security/seen", post(saw_security_handler))
             .route(
                 "/api/v1/security/sign-everyone-out",
@@ -1639,6 +1640,8 @@ pub struct RunningInstance {
     state: AppState,
     app: Router,
     listener: tokio::net::TcpListener,
+    /// On a demo: where it notes when it stopped answering.
+    demo_notes: Option<InstanceStateStore>,
     /// Ends by itself once the instance stops.
     cache_recovery_task: JoinHandle<()>,
     /// Ends by itself once the instance stops and its last turn is done.
@@ -1992,6 +1995,7 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
         people.record_changes_in_the_environment(&startup_snapshot, &instance_state);
         people.begin_with_service(sign_in_service);
         people.begin_with_demo_person(demo_person);
+        people.tell_admins_it_was_public();
         let listed = vault_registry
             .load()
             .map_err(|error| refuse_start(format!("Vault registry startup failed: {error}")))?;
@@ -2163,6 +2167,19 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
         }
     }
     let app = build_router(state.clone());
+    // After every refusal, so that a demo that never answered was never public.
+    let demo_notes = if config.demo_mode {
+        let vaults = match &registry_state {
+            VaultRegistryState::Ready(listed) => {
+                listed.definitions().filter(|vault| vault.enabled()).count()
+            }
+            VaultRegistryState::Recovery(_) => 0,
+        };
+        state.people.note_demo_began(&instance_state, vaults);
+        Some(instance_state.clone())
+    } else {
+        None
+    };
 
     // The one global consumer of `vault_work`/`vault_worker`. It takes each
     // turn the coordinator admits and runs it on its own task through the
@@ -2282,6 +2299,7 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
         state,
         app,
         listener,
+        demo_notes,
         cache_recovery_task,
         dispatch_task,
         background_tasks,
@@ -2296,11 +2314,20 @@ impl RunningInstance {
             state,
             app,
             listener,
+            demo_notes,
             cache_recovery_task,
             dispatch_task,
             background_tasks,
         } = self;
         serve_until_shutdown(listener, app, state.shutdown.clone()).await?;
+
+        if let Some(notes) = demo_notes {
+            let people = state.people.clone();
+            let noted = tokio::task::spawn_blocking(move || people.note_demo_stopped(&notes));
+            if let Err(error) = noted.await {
+                error!(%error, "Noting that the demo stopped was cut off");
+            }
+        }
 
         state.vaults.shutdown(&state.vault_work).await;
         let people = state.people.clone();
