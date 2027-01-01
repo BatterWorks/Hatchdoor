@@ -223,6 +223,11 @@ impl TestInstance {
         self.vaults().runtime(vault_id)
     }
 
+    /// Whether a removal, a move or the like of this Vault is still going on.
+    pub(crate) fn is_held(&self, vault_id: crate::vault_registry::VaultId) -> bool {
+        self.instance.state.vault_registry.hold(vault_id).is_none()
+    }
+
     pub(crate) fn vaults(&self) -> &crate::vault_runtime::VaultCollectionRuntime {
         &self.instance.state.vaults
     }
