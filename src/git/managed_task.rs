@@ -442,38 +442,52 @@ pub fn put_clone_back(
     let lease = ManagedCheckoutLease::acquire(state_directory.to_path_buf(), vault_id)
         .map_err(classify_checkout_error)?;
     let put_back = || -> std::io::Result<()> {
-        if let Some(HomeClone {
-            repository,
-            vault_subdirectory,
-            next_subdirectory,
-        }) = home
-        {
-            // What the next clone was to go into.
-            if !downloaded || route.found()? != *repository {
-                home_clone::discard(repository, *next_subdirectory)?;
-            }
-            if !downloaded {
-                return if route.is_of_a_folder() {
-                    // Not the folder around it, whose disk can be away.
-                    if !repository.exists() {
-                        std::fs::create_dir(repository)?;
-                    }
-                    home_clone::prepare(repository, *vault_subdirectory)
-                } else {
-                    match std::fs::remove_dir(repository) {
-                        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-                        _ => Ok(()),
-                    }
-                };
-            }
+        let Some(home) = home else {
+            return put_back_repository(&lease, route, route.found()?);
+        };
+        if !downloaded {
+            return wait_for_the_old_remote(route, home);
         }
-        put_back_repository(&lease, route)
+        let repository = home.repository;
+        // A place for the next clone, which comes after the move.
+        let folder = if home_clone::is_to_download(repository) {
+            route.found_moved()?
+        } else {
+            route.found()?
+        };
+        if folder != repository {
+            home_clone::discard(repository, home.next_subdirectory)?;
+        }
+        put_back_repository(&lease, route, folder)
     };
     put_back().map_err(|error| {
         classify_checkout_error(ManagedCheckoutError::SetAsideFailed(format!(
             "put the clone back: {error}"
         )))
     })
+}
+
+/// Make the place of a clone that was never downloaded wait for the remote it
+/// had again. One that was downloaded since, or that was not there to begin
+/// with, needs nothing.
+fn wait_for_the_old_remote(route: &Route, home: &HomeClone<'_>) -> std::io::Result<()> {
+    let repository = home.repository;
+    // A start can have left this undone, and the Vault can have run since.
+    if !home_clone::is_to_download(repository) && home_clone::has_a_repository(repository) {
+        return Ok(());
+    }
+    home_clone::discard(repository, home.next_subdirectory)?;
+    if route.is_of_a_folder() {
+        // Not the folder around it, whose disk can be away.
+        if !repository.exists() {
+            std::fs::create_dir(repository)?;
+        }
+        return home_clone::prepare(repository, home.vault_subdirectory);
+    }
+    match std::fs::remove_dir(repository) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// Commits on `branch` that its remote-tracking branch does not have, all of

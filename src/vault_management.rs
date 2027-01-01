@@ -404,6 +404,13 @@ pub(crate) const MANAGEMENT_ERROR_CODES: &[&str] = &[
 /// every surface with the same sanitized message. The sanitization lives in
 /// the core rather than in one adapter so a filesystem path cannot reach one
 /// surface merely because that surface skipped the scrubbing.
+fn state_directory_of(registry: &VaultRegistryStore) -> &std::path::Path {
+    registry
+        .path()
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+}
+
 fn internal_error(detail: impl AsRef<str>, vault_id: Option<VaultId>) -> VaultOperationError {
     error!(detail = %detail.as_ref(), "Vault collection API internal error");
     VaultOperationError::new("internal_error", "Internal server error", vault_id, false)
@@ -1181,6 +1188,17 @@ impl<'a> VaultCollectionManagement<'a> {
         } else {
             registry.edit_prepared(revision, vault_id, edit, prepare)
         };
+        // The remembered sync belongs to the repository the Vault no longer
+        // names, whatever kind of source it was. Kept, it would put the new
+        // clone a whole poll interval after that repository's last sync and
+        // republish its status meanwhile (#802). One that says nothing about
+        // the Vault's new Git mode goes too, also when the mode was changed
+        // while the Vault was paused (#968). Forgotten only now, once saved,
+        // so a refused edit keeps it, and before the move is, so that a start
+        // after a stop right here still does it.
+        if saved.is_ok() && forgets_last_sync {
+            self.state.managed_git.forget_persisted_state(vault_id);
+        }
         // Saved or not: the list on disk says which of the two clones stays.
         if let Some(noted) = &noted {
             self.end_noted(vault_id, noted);
@@ -1203,17 +1221,6 @@ impl<'a> VaultCollectionManagement<'a> {
         {
             error!(%vault_id, %error, "Could not end the wait for a first download");
         }
-        // The remembered sync belongs to the repository the Vault no longer
-        // names, whatever kind of source it was. Kept, it would put the new
-        // clone a whole poll interval after that repository's last sync and
-        // republish its status meanwhile (#802). One that says nothing about
-        // the Vault's new Git mode goes too, also when the mode was changed
-        // while the Vault was paused (#968). Forgotten only now, once saved,
-        // so a refused edit keeps it.
-        if forgets_last_sync {
-            self.state.managed_git.forget_persisted_state(vault_id);
-        }
-
         let note_clone = async {
             let Some(made) = made else { return };
             let cloned_into = made.path.canonicalize().unwrap_or(made.path);
@@ -1401,10 +1408,7 @@ impl<'a> VaultCollectionManagement<'a> {
     /// The instance state directory: the folder holding the registry file,
     /// where managed checkouts live. The executor derives it the same way.
     fn managed_state_directory(&self) -> std::path::PathBuf {
-        self.state.vault_registry.path().parent().map_or_else(
-            || std::path::PathBuf::from("."),
-            std::path::Path::to_path_buf,
-        )
+        state_directory_of(&self.state.vault_registry).to_path_buf()
     }
 
     /// Enable or disable an existing Vault definition.
@@ -3019,83 +3023,6 @@ mod tests {
             VaultSource::ManagedGit { repository_url, .. }
                 if repository_url == "https://example.test/owner/new.git"
         ));
-    }
-
-    /// As after a kill in the middle of a changed address, for a clone in the
-    /// state folder.
-    #[tokio::test]
-    async fn a_managed_identity_change_the_server_stopped_in_ends_at_the_next_start() {
-        for is_saved in [false, true] {
-            let (state, _worker, _directory) = test_state();
-            let (vault_id, checkout) =
-                disabled_vault_with_checkout(&state, "https://example.test/owner/old.git", None)
-                    .await;
-            std::fs::write(checkout.join("After.md"), "after\n").expect("note in no commit");
-            let registry = &state.vault_registry;
-            let receipt = checkout.with_file_name(".hatchdoor-managed-checkout.json");
-            let source = ready_snapshot(&state)
-                .definition(vault_id)
-                .expect("definition")
-                .source()
-                .clone();
-            let next = two_way_source("https://example.test/owner/new.git", None);
-            let mut way = None;
-            crate::git::retire_managed_checkout(
-                registry.path().parent().expect("state directory"),
-                vault_id,
-                VaultGitMode::PullOnly,
-                "Test",
-                "test@example.test",
-                |route| {
-                    way = Some(route.clone());
-                    let under_way = MoveUnderWay {
-                        source,
-                        enabled: false,
-                        route: route.clone(),
-                        purpose: crate::vault_registry::Purpose::SetAside {
-                            next: next.clone(),
-                            downloaded: true,
-                        },
-                    };
-                    registry
-                        .note_move(vault_id, under_way)
-                        .map_err(std::io::Error::other)
-                },
-            )
-            .expect("set aside")
-            .expect("a checkout");
-            let way = way.expect("noted");
-            assert!(!checkout.exists() && !receipt.exists());
-            if is_saved {
-                let held = registry.hold(vault_id).expect("held");
-                registry.settle(&held, next, false).expect("saved");
-            }
-
-            settle_stopped_moves(registry, &state.people);
-
-            assert!(registry.moves_under_way().expect("moves").is_empty());
-            let (whole, gone) = if is_saved {
-                (&way.to, &checkout)
-            } else {
-                (&checkout, &way.to)
-            };
-            assert!(whole.join("After.md").is_file());
-            let repository = git2::Repository::open(whole).expect("repository");
-            assert_eq!(
-                repository
-                    .head()
-                    .expect("head")
-                    .peel_to_commit()
-                    .expect("commit")
-                    .message(),
-                Ok("first")
-            );
-            assert!(!gone.exists());
-            assert_eq!(receipt.exists(), !is_saved);
-            let archives = checkout.with_file_name("retired-checkouts");
-            let kept = std::fs::read_dir(archives).expect("archives").count();
-            assert_eq!(kept, usize::from(is_saved));
-        }
     }
 
     /// #639: when the old checkout's notes cannot be committed, the edit is

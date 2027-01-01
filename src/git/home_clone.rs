@@ -65,6 +65,12 @@ pub fn is_of(repository: &Path, repository_url: &str, branch: Option<&str>) -> b
         && branch.is_none_or(|branch| checked_out().as_deref() == Some(branch))
 }
 
+/// Whether there is more in the `.git` of `folder` than a stop right after it
+/// was made leaves.
+pub(super) fn has_a_repository(folder: &Path) -> bool {
+    fs::read_dir(folder.join(".git")).is_ok_and(|mut inside| inside.next().is_some())
+}
+
 /// The Vault is no longer to come from a remote, so nothing is downloaded any
 /// more, and the empty repository is its own.
 pub fn give_up_download(repository: &Path) -> io::Result<()> {

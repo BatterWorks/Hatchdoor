@@ -358,15 +358,23 @@ pub(super) fn set_aside_repository(
 fn move_out_of_the_way(route: Route) -> std::io::Result<()> {
     let from = route.from.clone();
     let mut moved = move_folder(route, false)?;
-    moved.let_go()?;
-    // Emptied now, it would be gone from its place before the change is saved.
-    if moved.original() == Some(&from) {
-        return Err(std::io::Error::other(format!(
-            "'{}' can't be renamed: it is a mount, or the folder around it is closed to Hatchdoor",
-            from.display()
-        )));
+    let moves_whole = moved.let_go().and_then(|()| {
+        // Emptied now, it would be gone from its place before the change is
+        // saved.
+        if moved.original() == Some(&from) {
+            return Err(std::io::Error::other(format!(
+                "'{}' can't be renamed: it is a mount, or the folder around it is closed to Hatchdoor",
+                from.display()
+            )));
+        }
+        Ok(())
+    });
+    if moves_whole.is_err()
+        && let Err(left) = moved.undo()
+    {
+        tracing::error!(error = %left, "Could not take a checkout back out of its archive");
     }
-    Ok(())
+    moves_whole
 }
 
 fn move_receipt(from: &Path, to: &Path) {
@@ -379,13 +387,14 @@ fn move_receipt(from: &Path, to: &Path) {
 }
 
 /// Put back what [`set_aside_repository`] moved along `route`, wherever it
-/// stopped (#639). A clone that appeared in its place meanwhile is an error,
+/// stopped (#639), from `folder`, where it was found. A clone that appeared in its place meanwhile is an error,
 /// and both stay.
 pub(super) fn put_back_repository(
     lease: &ManagedCheckoutLease,
     route: &Route,
+    folder: &Path,
 ) -> std::io::Result<()> {
-    if let Some(copy) = route.go_back()? {
+    if let Some(copy) = route.go_back_from(folder)? {
         tracing::warn!(
             folder = %copy.display(),
             "A copy of a set-aside clone was not deleted, because it is not the same as the clone"

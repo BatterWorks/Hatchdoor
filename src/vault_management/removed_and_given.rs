@@ -5,7 +5,7 @@
 //! A folder moves or goes only when it is the Vault and nothing more:
 //! [`WholeFolder`] is where that is settled for both.
 
-use super::placing::{MadeFolder, clear_earlier, end_set_aside};
+use super::placing::{MadeFolder, clear_earlier, end_set_aside, is_change_made};
 use super::*;
 use crate::folder_move::{self, MovedFolder, Route, delete_folder, move_folder};
 use crate::git::{ManagedCheckoutLease, home_clone};
@@ -133,9 +133,9 @@ pub(crate) fn settle_stopped_moves(registry: &VaultRegistryStore, people: &Peopl
                     })
                     .map(drop)
             }
-            Purpose::Gift { new_owner, given } => {
-                let owner = people.owner_of(vault_id);
-                if *given || owner.is_some_and(|owner| owner.id == *new_owner) {
+            Purpose::Gift { .. } => {
+                let owner = people.owner_of(vault_id).map(|owner| owner.id);
+                if is_change_made(&under_way, None, owner.as_deref()) {
                     route.clear_up().map_err(|error| error.to_string())
                 } else if people.is_damaged() {
                     Err("the people files don't say who owns it".to_string())
@@ -190,8 +190,7 @@ fn keep_as_own_clone(
         .note_clone_moved(vault_id, canonical_or_normalized(&route.to))
         .map_err(|refused| refused.told().message)?;
     if was_managed {
-        let state = registry.path().parent().unwrap_or_else(|| Path::new("."));
-        crate::git::managed_checkout::forget_receipt(state, vault_id);
+        crate::git::managed_checkout::forget_receipt(state_directory_of(registry), vault_id);
     }
     Ok(())
 }
@@ -605,7 +604,8 @@ impl VaultCollectionManagement<'_> {
         };
         let Purpose::Gift { given, .. } = earlier.purpose else {
             let listed = gift.before.source().clone();
-            return off_the_async_threads(move || clear_earlier(vault_id, &earlier, &listed)).await;
+            let clear = move || clear_earlier(vault_id, &earlier, Some(&listed), None);
+            return off_the_async_threads(clear).await;
         };
         let route = earlier.route.clone();
         if !given
@@ -744,8 +744,8 @@ impl VaultCollectionManagement<'_> {
                 vault_id,
             )
         };
-        // What a gift left behind of it goes too, while there is a record of
-        // where that is.
+        // What an earlier move left behind of it goes too, while there is a
+        // record of where that is.
         let moves = registry.moves_under_way().unwrap_or_default();
         if let Some(earlier) = moves.get(&vault_id).cloned() {
             let registry = registry.clone();

@@ -1370,7 +1370,8 @@ once, where the file is read.
 Vault's record once per activation and writes one after every
 interval-arming turn), the runtime composition root, which resolves the store
 beside the registry, and Vault collection management, for `format_timestamp`
-alone. No HTTP, MCP, or frontend consumer reads this file directly — a status
+and, at the start of the server, to `forget` the turn of a Vault whose change of address a stop
+cut off (#1073). No HTTP, MCP, or frontend consumer reads this file directly: a status
 read renders the scheduler's in-memory clock instead.
 
 **Invariants:** this file records disposable operational state, never
@@ -2255,7 +2256,7 @@ original changed since and puts it aside as `.hatchdoor-moved-<random>`, and end
 no copy that differs from the original. It knows the folder by when what is directly in it
 last changed (ctime), which a rename leaves alone and a copy cannot have, or, for an empty
 folder, by its own mtime. The inode comes after that: mergerfs and others give a renamed
-folder a new one (#1073). When neither place is known to be the folder, `found` is an error
+folder a new one, and whatever stands in the old place the old one (#1073). When neither place is known to be the folder, `found` is an error
 that names both, and nothing is deleted. `delete_folder` deletes one. Both take
 `keep_empty`, for a Vault that is the mount itself.
 
@@ -3457,7 +3458,7 @@ Git turn is forgotten (`ManagedGitScheduler::forget_persisted_state`), so resumi
 Vault clones at once and shows `pending` rather than the old remote's status;
 a refused or failed save keeps it. The move is noted in the registry before
 it starts (`note_set_aside`). Right after the save, or the failure of it,
-`end_set_aside` reads the list: with the new source in it the old clone stays
+`end_set_aside` reads the list: once the old source is gone from it the old clone stays
 in its archive, and otherwise `git::put_clone_back` puts it back. A start of
 the server calls the same function for a move that a stop cut off, and
 forgets the remembered Git turn when the change stands (#1073). What cannot be
@@ -3534,15 +3535,16 @@ extractors and decoding the HTTP response body. No wire shape changed.
 
 **Consumed dependencies:** `VaultRegistryStore::{load, add, edit_prepared,
 enable, disable, disconnect, remove, removed, bring_back, forget_removed, take_off, hold,
-settle, note_move, forget_move, moves_under_way}`,
+settle, note_move, forget_move, forget_move_along, moves_under_way}`, `PendingEdit::note_move`,
 `home_folders`, `folder_move`, `git::home_clone`, `git::{retire_managed_checkout,
-restore_retired_checkout, retire_home_clone, restore_home_clone}` and
+retire_home_clone, put_clone_back}` and
 `git::config::{author_defaults, resolve_commit_identity}`, `VaultCollectionRuntime::{snapshot,
 reconcile_and_reconstruct_and_wait_for_mutation_boundary, runtime,
 notify_definition_changed, notify_access_changed, changed_since,
 subscribe_revisions}`, `PeopleAccess` and `VaultAccess`,
 `ManagedGitScheduler::{sync_now, retry_now, polling_clock}`,
-`vault_runtime_state::format_timestamp`, `VaultWorkCoordinator::request`,
+`vault_runtime_state::{format_timestamp, VaultRuntimeStateStore}` (the store only at the start of
+the server, #1073), `VaultWorkCoordinator::request`,
 `vault::{vault_link_style, count_link_forms}`, `VaultControlBlock::{vault_path,
 authoritative_catalog}` for the link style, `vault_registry::canonical_or_normalized`
 for the mount rule, and `AppState`'s composed handles including `demo_mode` and
