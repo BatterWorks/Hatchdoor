@@ -38,7 +38,6 @@ The log says why it stopped. Read its last lines with `docker compose logs`.
 
 If the log says `could not write` or `Permission denied` about a file in `/data/state`, Hatchdoor's user `65532` cannot write to its state folder. Give it that folder, as step 3 of [[Install Hatchdoor with Docker Compose]] shows.
 
-
 If the log names `HATCHDOOR_TRUSTED_PROXY`, `HATCHDOOR_HTTPS_ONLY`, `HATCHDOOR_SIGN_IN_DAYS` or `HATCHDOOR_SECOND_STEP`, that line in `.env` cannot be used. The first takes one IP address or one range, such as `172.18.0.0/16`, and no host name. The second takes `true` or `false`, the third a whole number from 1 to 30, and the last `everyone` or `admins`.
 
 If the log names a setting that starts with `HATCHDOOR_SIGN_IN_SERVICE_`, the sign-in service in `.env` cannot be used. The address, the client ID and the client secret go together, the address starts with `https://`, and the name and the words need those three. The message says which one is wrong, and never repeats a secret. See [[Settings and environment variables reference#The outside sign-in service]].
@@ -82,6 +81,8 @@ A reset link works once, for 24 hours, and only the newest one works. Ask for a 
 **"That code was used already."** Each code works once. Wait for the app to show the next one.
 
 **You are asked to add a code from your phone.** Everyone needs one, and you have none yet. Follow the three steps on the page: open an authenticator app, scan the square code or paste the key, and type the six digits. Nothing in Hatchdoor opens before that works.
+
+**"Open my authenticator app" opens another app than yours.** The phone chooses the app, and Hatchdoor cannot change that. An iPhone opens Apple's Passwords app until you choose another one in the iPhone's **Settings** → **General** → **AutoFill & Passwords** → **Set Up Codes In**. If your app is not in that list, press **Copy** next to the key on the page and paste it in your app, in the field for a one-time code.
 
 **You lost the phone with your codes.** Restore them from the authenticator app's own backup, or have an admin remove your code so that you can add a new phone. [[How to get back in when you are locked out#You lost your phone]] says how, also when there is no admin to ask.
 
@@ -131,7 +132,7 @@ A reset link works once, for 24 hours, and only the newest one works. Ask for a 
 
 Hatchdoor could not read the files that say who can sign in, `people.json` and `sign-ins.json` in its state folder. It leaves them as they are and lets nobody in, rather than start over and let the next visitor become the admin. Your notes are not affected.
 
-The log has a line that starts `Nobody can sign in:` and names the file, what is wrong with it and the copies Hatchdoor saved before an update. A copy from 2.x has no people in it, so it only helps you [[How to upgrade Hatchdoor#Go back from 3.0 to 2.x|go back to 2.x]]. Fix: stop Hatchdoor, put that file back from a backup of the state folder, and start it again. An older copy also brings back the passwords and people of that day: [[How to get back in when you are locked out#A damaged file stops everyone]] says what to check afterwards.
+The log has a line that starts `Nobody can sign in:` and names the file, what is wrong with it and the copies Hatchdoor saved before an update. A copy from 2.x has no people in it, so it only helps you [[How to upgrade Hatchdoor#Go back from 3.0 to 2.x|go back to 2.x]]. Fix: stop Hatchdoor, put that file back from a backup of the state folder, and start it again. [[How to get back in when you are locked out#A damaged file stops everyone]] has the steps. An older copy also brings back the people, passwords and agent keys of that day, and [[Understand where your data lives#Put a backup back]] says what to check afterwards.
 
 ## Too many wrong tries
 
@@ -146,7 +147,7 @@ You reached Hatchdoor over plain HTTP, from outside its home network or while "H
 - If you have an address that starts with `https://`, use that one.
 - If you run the server, put HTTPS in front of it: [[How to put Hatchdoor on the internet]]. Over a VPN such as Tailscale, plain HTTP works too, unless "HTTPS only" is on.
 - If you did use `https://`, Hatchdoor does not know about it. Name your proxy, in **Settings** → **Security** → **How people reach this server** when you can get in from home, or with `HATCHDOOR_TRUSTED_PROXY` in `.env`. Then check that the proxy sends `X-Forwarded-Proto`.
-- If you are at home, either "HTTPS only" is on, or your network uses addresses that are not [[The security model#Where a visitor comes from|home addresses]].
+- If you are at home, either "HTTPS only" is on, and [[How to get back in when you are locked out#Hatchdoor refuses your address|a line in `.env` turns it off]], or your network uses addresses that are not [[The security model#Where a visitor comes from|home addresses]].
 
 The log has a line with `event=plain_http_refused` and the address that Hatchdoor saw.
 

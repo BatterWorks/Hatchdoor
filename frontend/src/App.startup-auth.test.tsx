@@ -375,6 +375,12 @@ describe("the second step (#1035)", () => {
       expect(
         await screen.findByRole("link", { name: "Open my authenticator app" }),
       ).toHaveAttribute("href", ADDRESS);
+      // The phone picks the app, and it can pick another one than theirs (#1055).
+      expect(
+        screen.getByText(
+          "Nothing opens, or the wrong app? Copy this key and paste it in yours.",
+        ),
+      ).toBeVisible();
       await waitFor(() =>
         expect(
           screen.getByRole("heading", { name: "One more thing, lotte" }),

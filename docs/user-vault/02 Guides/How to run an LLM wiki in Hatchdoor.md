@@ -23,7 +23,7 @@ Raw material then stays in the Vault, where it is versioned and can be linked, a
 
 ## 2. Connect an agent with write access
 
-Follow [[Connect your agent]] and [[Search and change notes with your agent]] to get a connection that reads first and then writes. An LLM wiki needs write access, so turn on **Let assistants change notes** once you trust the read path.
+Follow [[Connect your agent]] and [[Search and change notes with your agent]] to get a connection that reads first and then writes. An LLM wiki needs write access, so set the agent's key to **Read and write** once you trust the read path. An admin also has to have **Let assistants change notes** on, or every key only reads.
 
 ## 3. Ingest
 

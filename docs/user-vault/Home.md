@@ -15,7 +15,7 @@ flowchart LR
 ```
 
 > [!tip]
-> Let your agent read before you let it write. Agent access starts read-only, and allowing changes is a separate switch you turn on when you are ready.
+> Let your agent read before you let it write. Each agent gets a key of its own. A new key only reads, and you let it change notes when you are ready.
 
 ## Start here
 

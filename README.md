@@ -164,7 +164,7 @@ box, for browsers and agents at once, across more than one vault.
 | Web UI for humans | ✅ self-hosted, [live demo](https://hatchdoor.battercloud.cc) | ❌ | ❌ | Paid cloud app | ✅ desktop + local web app |
 | Serves multiple vaults | ✅ one server, per-vault git sync | ❌ | ❌ | ✅ projects | ❌ one folder per instance |
 | Write safety for agent edits | Atomic writes, optimistic concurrency | Via plugin REST API | — | Overwrite guards | — |
-| Deploys as a service | ✅ Docker/Podman, rootless, token auth | ❌ desktop-bound | ❌ | ❌ local process (cloud is paid) | ❌ local CLI app |
+| Deploys as a service | ✅ Docker/Podman, rootless, sign-in per person | ❌ desktop-bound | ❌ | ❌ local process (cloud is paid) | ❌ local CLI app |
 
 Obsidian also offers its own agent tooling. [Obsidian CLI](https://help.obsidian.md/cli)
 reads, searches and edits notes through the desktop app, which must be running.
@@ -333,7 +333,7 @@ Docker Compose mounts:
 | `/data/vault` | Markdown vault, source of truth |
 | `/data/cache` | Generated SQLite cache |
 | `/data/state` | The Vault list, the people and their keys, the settings, and copies for going back to an older version. Back it up. |
-| `/data/people` | One folder per person, for the Vaults they add by name or from a Git address |
+| `/data/people` | One folder per person, for the Vaults they add by name or from a Git address. Back it up. |
 | `/models` | Downloaded search model and local Gemma terms receipt |
 
 ## Data And Safety Model
@@ -559,8 +559,10 @@ reference](https://docs-hatchdoor.battercloud.cc/v/bef3df28-8c2e-4722-89ad-bd4d0
 ## Security Notes
 
 - Choose a password nobody could guess; a few words in a row work well.
-- Back up `data/state` and keep it private. It says who can sign in and who opens
-  which vault, and it can hold Git tokens.
+- Back up `data/state`, `people` and your notes folders. The state
+  folder says who can sign in and who opens which vault, and it holds readable
+  secrets such as Git tokens. Keep it private, and encrypt a copy that leaves
+  your house.
 - To reach Hatchdoor from the internet, put HTTPS in front of it and name the
   proxy or tunnel that adds it. [How to put Hatchdoor on the
   internet](docs/user-vault/02%20Guides/How%20to%20put%20Hatchdoor%20on%20the%20internet.md)

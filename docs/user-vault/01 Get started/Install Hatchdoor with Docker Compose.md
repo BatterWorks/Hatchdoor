@@ -103,7 +103,7 @@ Open it in your browser. If you open Hatchdoor at another address, such as `http
 
 1. **A sign-in name.** Short, without spaces. Other people on this Hatchdoor will see it.
 2. **A password** of at least 8 characters. A few words in a row work well. A password that many people use, such as `password123`, is refused.
-3. **A code from your phone.** Open an authenticator app on your phone. Any of them works, such as Aegis, 2FAS or Google Authenticator, and on an iPhone the Passwords app does it too. Scan the square code on the page with it, then type the six digits the app shows. If you are doing this on the phone itself, press **Open my authenticator app** instead, or copy the key and paste it in the app.
+3. **A code from your phone.** Open an authenticator app on your phone. Any of them works, such as Aegis, 2FAS or Google Authenticator, and on an iPhone the Passwords app does it too. Scan the square code on the page with it, then type the six digits the app shows. If you are doing this on the phone itself, press **Open my authenticator app** instead, or copy the key and paste it in the app. [[How to troubleshoot common problems#You cannot sign in|If another app opens than yours]], the phone chose it.
 
 If you named a [[How to connect a sign-in service|sign-in service]] in `.env`, the page asks after the name whether you want to sign in with a password or with that service. With the service you choose no password, and you add no code either if you sign in there with a passkey or a second step.
 
@@ -112,7 +112,7 @@ If you named a [[How to connect a sign-in service|sign-in service]] in `.env`, t
 > [!warning]
 > Keep the password somewhere safe, such as a password manager, and turn on your authenticator app's own backup if it has one. Hatchdoor cannot show you either of them again. If you do lose one, [[How to get back in when you are locked out]] says how to choose a new one.
 
-This password is for your browser. It is not the password you will give an agent later; that one is made separately in Settings.
+This password is for your browser. An agent never gets it. Each agent gets an agent key, which you make later in Settings.
 
 ## Make a fresh setup link
 
@@ -191,7 +191,7 @@ In step 3, rootless Podman needs `podman unshare chown -R 65532:65532 data model
 
 It may still break, and it can carry unfinished features. A nightly may also store its Vault list or its settings in a way an older release cannot read, so make a backup before you switch.
 
-Nightlies already sign people in the way Hatchdoor 3.0 will, with a name, a password and a code from an authenticator app, and the web token of 2.x opens only the setup page: [[How to upgrade Hatchdoor#Open the setup page after the update]]. Your agents keep working with the MCP password of 2.x for 30 days from the first start of the nightly, and each need [[How to upgrade Hatchdoor#Give each agent its own key|an agent key]] by then. Going on to 3.0 itself does not start those days again. If you moved to a nightly before 1 January 2027, that password may already be refused: make the keys right away. Leave the `HATCHDOOR_WEB_BEARER_TOKEN` and `HATCHDOOR_MCP_BEARER_TOKEN` lines in `.env`, because 2.x needs them if you go back.
+Nightlies sign people in the way Hatchdoor 3.0 does, with a name, a password and a code from an authenticator app, and the web token of 2.x opens only the setup page: [[How to upgrade Hatchdoor#Open the setup page after the update]]. Your agents keep working with the MCP password of 2.x for 30 days from the first start of the nightly, and each need [[How to upgrade Hatchdoor#Give each agent its own key|an agent key]] by then. Going on to 3.0 itself does not start those days again. If you moved to a nightly before 1 January 2027, that password may already be refused: make the keys right away. Leave the `HATCHDOOR_WEB_BEARER_TOKEN` and `HATCHDOOR_MCP_BEARER_TOKEN` lines in `.env`, because 2.x needs them if you go back.
 
 The commands below use the default folders, and a release of 2.x as the version you leave. A nightly keeps `settings.json` in the state folder, so from one nightly to the next the copy of that folder is enough. If you set `HOST_STATE_PATH` or `HOST_CACHE_PATH`, use those folders in place of `data/state` and `data/cache`, and if you set `HATCHDOOR_SETTINGS_FILE`, use that file in place of `data/cache/settings.json`. With rootless Podman, use `podman unshare cp` and `podman unshare mv` in place of `sudo cp` and `sudo mv`.
 

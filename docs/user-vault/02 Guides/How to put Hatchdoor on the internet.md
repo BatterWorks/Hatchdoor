@@ -20,7 +20,7 @@ Anyone can find a server on the internet, and somebody will try passwords on it.
 - **Each agent has a key of its own**, which [[The security model#Agent keys|never does more than its person]] and which you can cancel.
 - **You can see what happens.** **Settings** → **Security** counts the wrong tries. [[The security model#Security lines in the log|The log]] has a line for each, and a tool such as fail2ban can read those and block the address in your own proxy or firewall. Behind a Cloudflare Tunnel, block it at Cloudflare: your own firewall sees only the tunnel.
 
-Your part is to keep Hatchdoor and the proxy up to date, to choose a password you use nowhere else, and to [[Understand where your data lives|back up]] your notes and the state folder. Hatchdoor does not stop a flood of requests. That is for the proxy, or the company behind the tunnel.
+Your part is to keep Hatchdoor and the proxy up to date, to choose a password you use nowhere else, and to [[Understand where your data lives|back up]] your notes, the people folder and the state folder. Hatchdoor does not stop a flood of requests. That is for the proxy, or the company behind the tunnel.
 
 A stranger who finds the address can open the sign-in page, this manual and the health checks, which show nothing of your notes: [[The security model#What's open without signing in]].
 

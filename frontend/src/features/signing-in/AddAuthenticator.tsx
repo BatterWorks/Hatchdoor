@@ -72,7 +72,8 @@ export function AddAuthenticator({
               Open my authenticator app
             </a>
             <p className={hint}>
-              Nothing opens? Copy this key and paste it in the app.
+              Nothing opens, or the wrong app? Copy this key and paste it in
+              yours.
             </p>
             <KeyToCopy value={key} copy={copy} />
             {otherShown ? (

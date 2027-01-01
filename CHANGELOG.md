@@ -62,6 +62,7 @@
 - After a public demo is switched off, each admin reads once from when to when the server was public and as whom visitors looked around, or that anyone could read the notes of all Vaults. A line on top of **Settings** → **Security** says so until that admin opens **Public demo**. [#1053]
 - The manual has a guide, **How to put Hatchdoor on the internet**. It says what protects an instance that anyone can reach, and has recipes to copy for putting HTTPS in front of it, each with its trusted proxy line. **How to add HTTPS** in Settings opens it. The pages that told you to keep Hatchdoor at home, the one an agent installs from included, now lead there. [#1054]
 - The manual has a guide, **How to set up a public demo**, with the steps for an agent that fills one without a browser. [#1053]
+- The manual says how to go back from one 3.x version to an earlier one and what that costs, and what a backup holds: the notes, the people folder and the state folder, copied with any tool while Hatchdoor runs. It says to encrypt a copy that leaves the house, and that an older copy brings back the passwords and agent keys of its day. **How to get back in when you are locked out** also covers a lost state folder, a refused address and a sign-in service that is down for somebody who has a password. For a phone that opens another authenticator app than yours, the page that adds your code and the manual say what to do. [#1055]
 
 ### Changed
 - `settings.json` lives in the state folder. An update copies it there without the two tokens of 2.x and leaves the old file in the cache folder for the way back, so from 3.0 on you can delete the cache folder. A place named in `HATCHDOOR_SETTINGS_FILE` stays. **Let assistants change notes** keeps the value your install ran with, off when nobody had set it. [#1050]
@@ -115,6 +116,7 @@
 [#1052]: https://github.com/BatterWorks/Hatchdoor/issues/1052
 [#1053]: https://github.com/BatterWorks/Hatchdoor/issues/1053
 [#1054]: https://github.com/BatterWorks/Hatchdoor/issues/1054
+[#1055]: https://github.com/BatterWorks/Hatchdoor/issues/1055
 [#1062]: https://github.com/BatterWorks/Hatchdoor/issues/1062
 [#1071]: https://github.com/BatterWorks/Hatchdoor/issues/1071
 [#1073]: https://github.com/BatterWorks/Hatchdoor/issues/1073
