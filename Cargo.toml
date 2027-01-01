@@ -90,6 +90,17 @@ name = "index_microbench"
 path = "src/bin/index_microbench.rs"
 required-features = ["eval"]
 
+# Debug and test builds keep file names and line numbers of the Rust code, so a
+# panic's backtrace still says where it happened, and drop the rest of its debug
+# information: types, variables and parameters, which only a step-by-step
+# debugger reads. C libraries such as SQLite keep theirs: Cargo tells their
+# build scripts only that debug information is on. From an empty target folder,
+# `cargo test --no-run --lib` took 14% less time and 30% less disk (#1069). The
+# `test` profile inherits this. To use a debugger, get everything back for one
+# run with an environment variable: `CARGO_PROFILE_DEV_DEBUG=full cargo test`.
+[profile.dev]
+debug = "line-tables-only"
+
 # The dependencies the tests run hard build optimised even in debug and test
 # builds. Everything else stays at the default opt-level 0: Hatchdoor's own
 # crate, macros, build scripts, and dependencies the tests barely run, such as
